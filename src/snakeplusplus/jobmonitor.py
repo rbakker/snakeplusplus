@@ -359,53 +359,57 @@ def read_errors(log_file):
     return '\n'.join(errors) if errors else f'(see {error_file})'
 
 
-# Paths in log files: a full path under the folder of a pathvar (see configure()) is written in
-# Snakemake's notation, e.g. <results>/sub-01/fit/, and filled in with the current pathvars when it is
-# read. So the logs stay valid when the workflow moves, or when a pathvar is given another folder.
-_PATHVAR_FOLDERS = {}   # pathvar name -> absolute folder
-_PATHVAR_REF = re.compile(r'<([a-z][a-z0-9_]*)>')
+# Paths in log files: a path inside the working directory (the pipeline folder, during a run) is
+# written relative to it, e.g. results/sub-01/fit/; any other path is written as it is. Paths read
+# from a log are taken as they are, so relative ones from the working directory. The logs stay
+# valid when the pipeline folder moves.
+_OLD_PATHVAR_REF = re.compile(r'<([a-z][a-z0-9_]*)>(/|$)')
 
 
-def set_pathvars(items):
-    """The pathvars for the paths in log files: {name: folder}, folders may refer to other
-    pathvars, e.g. '<results>/qc'. Relative folders are taken from the current directory."""
-    items = {k: str(v) for k, v in dict(items).items() if v}
-    folders = {}
-    for name, value in items.items():
-        for _ in range(len(items) + 1):  # nested references; cycles are refused by Snakemake
-            value, n = _PATHVAR_REF.subn(lambda m: items.get(m.group(1), m.group(0)), value)
-            if not n:
-                break
-        if _PATHVAR_REF.search(value):
-            continue  # an undefined reference
-        folder = op.normpath(op.abspath(value))
-        if op.dirname(folder) != folder:  # never the root of the file system
-            folders[name] = folder
-    _PATHVAR_FOLDERS.clear()
-    _PATHVAR_FOLDERS.update(folders)
-
-
-def to_pathvar(path):
-    """A full path as it is written in a log: <name>/rest if it lies in the folder of a pathvar (the
-    deepest one if several), otherwise unchanged."""
+def to_logged_path(path):
+    """A path as it is written in a log: relative to the working directory if it lies inside it,
+    otherwise unchanged. A trailing separator (a folder or a prefix) is kept."""
     if not isinstance(path, str) or not op.isabs(path):
         return path
-    best = None
-    for name, folder in _PATHVAR_FOLDERS.items():
-        if (path == folder or path.startswith(folder + op.sep)) and (best is None or len(folder) > len(_PATHVAR_FOLDERS[best])):
-            best = name
-    return path if best is None else f'<{best}>' + path[len(_PATHVAR_FOLDERS[best]):]
+    cwd = op.normpath(op.abspath(os.getcwd()))
+    full = op.normpath(path)
+    if full != cwd and not full.startswith(cwd.rstrip(op.sep) + op.sep):
+        return path
+    rel = op.relpath(full, cwd)
+    return rel + (op.sep if path.endswith(op.sep) else '')
 
 
-def from_pathvar(path):
-    """A path read from a log, with a leading <name> replaced by the current folder of that pathvar."""
-    if isinstance(path, str) and path.startswith('<'):
-        m = _PATHVAR_REF.match(path)
-        if m:
-            if m.group(1) not in _PATHVAR_FOLDERS:
-                raise ValueError(f"a log file refers to <{m.group(1)}>, but there is no pathvar "
-                                 f"{m.group(1)!r} (pathvars: {', '.join(_PATHVAR_FOLDERS) or 'none'})")
-            return _PATHVAR_FOLDERS[m.group(1)] + path[m.end():]
+# In the output list of a log, a relative name is a file of the job's result folder (appended to
+# its prefix). A file elsewhere, e.g. recorded with LoopOutput.add(), is written as ./ and its path
+# relative to the working directory if it lies inside it, else in full.
+_ELSEWHERE = '.' + op.sep
+
+
+def to_logged_output(value):
+    """A file name of the output list as it is written in a log: an own file (relative) as it is,
+    without a leading ./ (which marks a file elsewhere); a full path as ./<path relative to the
+    working directory> if it lies inside it, else as it is."""
+    if not isinstance(value, str):
+        return value
+    if not op.isabs(value):
+        while value.startswith(_ELSEWHERE):
+            value = value[len(_ELSEWHERE):]
+        return value
+    rel = to_logged_path(value)
+    return rel if op.isabs(rel) else _ELSEWHERE + rel
+
+
+def is_elsewhere(value):
+    """Whether a file name of the output list of a log is a file outside the job's result folder."""
+    return isinstance(value, str) and (op.isabs(value) or value.startswith(_ELSEWHERE))
+
+
+def from_logged_path(path):
+    """A path read from a log, as it is; a path in the <name>/... notation of older versions is
+    refused, rather than read as a folder of that name."""
+    if isinstance(path, str) and path.startswith('<') and _OLD_PATHVAR_REF.match(path):
+        raise ValueError(f'{path!r}: a log file in the <pathvar> notation of an older snakeplusplus; '
+                         f'replace <name> by the folder of that pathvar, relative to the pipeline folder')
     return path
 
 
@@ -452,7 +456,7 @@ def previous_run(log_file):
     try:
         with open(state_file, 'rt') as fp:
             m = re.search(r' started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d), saving output to$', fp.readline().rstrip('\n'))
-            prefix = from_pathvar(fp.readline().rstrip('\n'))
+            prefix = from_logged_path(fp.readline().rstrip('\n'))
         if not m or not prefix:
             return None
         started = datetime.strptime(m[1], '%Y-%m-%d %H:%M:%S')
@@ -567,7 +571,7 @@ class JobResult():
 
             with open(log_file, 'rt') as fp:
                 fp.readline()
-                self._prefix = from_pathvar(fp.readline().rstrip('* \n'))
+                self._prefix = from_logged_path(fp.readline().rstrip('* \n'))
             
             mapping = self._load_mapping_from_log()
             if mapping:
@@ -752,11 +756,11 @@ class JobResult():
 
     def _output_mapping(self):
         def as_written(v):
-            # a full file name in the folder of a pathvar as <name>/..., see to_pathvar()
+            # a file elsewhere as ./<path> inside the working directory, see to_logged_output()
             if isinstance(v, str):
-                return to_pathvar(v)
+                return to_logged_output(v)
             if isinstance(v, dict) and isinstance(v.get('files'), list):  # an output with several files
-                return {**v, 'files': [{**f, 'file': to_pathvar(f.get('file'))} for f in v['files']]}
+                return {**v, 'files': [{**f, 'file': to_logged_output(f.get('file'))} for f in v['files']]}
             return v
         mapping = dict()
         if self._numbered_outputs:
@@ -776,10 +780,12 @@ class JobResult():
 
     def _file(self, *args):
         if args:
-            args = (from_pathvar(str(args[0])), *args[1:])  # e.g. <resources>/x, as written in a log
-        if args and op.isabs(str(args[0])):
-            # an existing file elsewhere, e.g. recorded with LoopOutput.add()
-            return op.join(str(args[0]), *map(str, args[1:]))
+            args = (from_logged_path(str(args[0])), *args[1:])
+        if args and is_elsewhere(str(args[0])):
+            # an existing file elsewhere, e.g. recorded with LoopOutput.add(): in full, or
+            # ./<path> from the working directory, as written in a log
+            first = str(args[0])
+            return op.join(first if op.isabs(first) else op.normpath(first), *map(str, args[1:]))
         if args:
             # Note: str(args[0]) handles if the first arg is already a path string
             result_file = op.join(self._prefix + str(args[0]), *map(str, args[1:]))
@@ -872,7 +878,7 @@ class JobMonitor():
         self.running_log = replace_inner_extension(self.log_file,'.running')
         with open(self.running_log,'wt') as fp:
             # the result prefix as it is; the folder is created when the job writes there
-            fp.write(f'"{self.job_name}" started at {self.started:%Y-%m-%d %H:%M:%S}, saving output to\n{to_pathvar(self.result._prefix)}\n')
+            fp.write(f'"{self.job_name}" started at {self.started:%Y-%m-%d %H:%M:%S}, saving output to\n{to_logged_path(self.result._prefix)}\n')
             if self.params:
                 fp.write(f'and using parameters\n{params_to_json(self.params)}\n')
             else:

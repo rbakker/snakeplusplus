@@ -131,11 +131,18 @@ fail too, or receive a `JobError` (see [Where errors go](errors.md)).
 
 ## Moving a workflow
 
-A full path in the folder of a pathvar is written in Snakemake's notation: with
-`results = '/data/study/results'`, line 2 reads `<results>/text-fox/count_words/`. The current
-pathvars fill it in when the log is read. So a workflow can be moved, or its results given another
-folder with a `pathvars:` section in the config, without anything running again. Relative paths,
-as in the example above, are written as they are, and logs with full paths are still read.
+A path inside the working directory (the pipeline folder during a run) is written relative to
+it, also when a pathvar gives it as a full path: line 2 reads `results/text-fox/count_words/`.
+So the pipeline folder can be moved, or renamed, without anything running again. In the output
+list, a file elsewhere, such as one recorded with `LoopOutput.add()`, is written as
+`./resources/ref.txt` (from the working directory), to tell it apart from the job's own files,
+whose names are relative to its result folder.
+
+A path outside the working directory, such as results on another disk
+(`results: /scratch/study/results` in the config), is written in full: moving the pipeline folder
+still needs nothing to run again, but moving that folder itself does. Logs with full paths, as
+older versions wrote them, are still read; logs in the `<results>/...` notation of some older
+versions are refused, with a message, rather than read as a folder named `<results>`.
 
 ## Behind the scenes: stamp files
 

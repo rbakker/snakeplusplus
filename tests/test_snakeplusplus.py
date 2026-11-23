@@ -2281,15 +2281,17 @@ def _snakemake(folder, *args):
     return p
 
 
-def test_logs_write_paths_with_pathvars(tmp_path):
+def test_logs_write_paths_relative_to_the_pipeline_folder(tmp_path):
+    """The pathvars of the Snakefile are full paths; inside the pipeline folder they are written
+    relative to it."""
     proj = tmp_path / 'proj'
     _relocate_project(proj)
     _snakemake(proj)
     make_log = (proj / 'logs' / 'sub-01_make.log').read_text()
-    assert make_log.splitlines()[1] == '<results>/sub-01/make/'
+    assert make_log.splitlines()[1] == 'results/sub-01/make/'
     find_log = (proj / 'logs' / 'find.log').read_text()
-    assert '"<resources>/ref.txt"' in find_log  # a file recorded from elsewhere, under a pathvar
-    assert '"01"' in find_log and '<results>/01' not in find_log  # values are left alone
+    assert '"./resources/ref.txt"' in find_log  # a file recorded from elsewhere in the pipeline folder
+    assert '"01"' in find_log  # values are left alone
     for log in (make_log, find_log):  # what is read back: line 2 and the output list (not the messages)
         assert str(proj) not in log.splitlines()[1] + log[log.rindex('```json'):]
 
@@ -2308,12 +2310,16 @@ def test_moving_the_whole_workflow_needs_nothing_to_run_again(tmp_path):
     assert (proj / 'results' / 'collect' / 'all.txt').read_text() == '01R,02R'
 
 
-def test_moving_only_the_results_with_a_pathvar_in_the_config(tmp_path):
-    proj = tmp_path / 'proj'
-    _relocate_project(proj)
-    _snakemake(proj)
-    shutil.move(proj / 'results', tmp_path / 'bigdisk')
-    (proj / 'config.yaml').write_text(f'pathvars:\n  results: {tmp_path / "bigdisk"}\n')
+def test_results_outside_the_pipeline_folder_are_written_in_full(tmp_path):
+    """Results on another disk (a pathvar in the config): their paths are written in full, so moving
+    the pipeline folder still needs nothing to run again."""
+    _relocate_project(tmp_path / 'old' / 'proj', config=f'pathvars:\n  results: {tmp_path / "bigdisk"}\n')
+    _snakemake(tmp_path / 'old' / 'proj')
+    make_log = (tmp_path / 'old' / 'proj' / 'logs' / 'sub-01_make.log').read_text()
+    assert make_log.splitlines()[1] == f'{tmp_path / "bigdisk"}/sub-01/make/'
+    (tmp_path / 'new').mkdir()
+    shutil.move(tmp_path / 'old' / 'proj', tmp_path / 'new' / 'proj')
+    proj = tmp_path / 'new' / 'proj'
     p = _snakemake(proj, '-n')
     assert 'Nothing to be done' in p.stdout + p.stderr, p.stdout + p.stderr
     _snakemake(proj, '-R', 'collect')
@@ -2321,15 +2327,33 @@ def test_moving_only_the_results_with_a_pathvar_in_the_config(tmp_path):
     assert not (proj / 'results').exists()
 
 
+def test_logs_in_the_old_pathvar_notation_are_refused(tmp_path):
+    """A log with <results>/... from an older snakeplusplus is not read as a folder named <results>."""
+    proj = tmp_path / 'proj'
+    _relocate_project(proj)
+    _snakemake(proj)
+    log = proj / 'logs' / 'sub-01_make.log'
+    st = log.stat()
+    lines = log.read_text().splitlines(keepends=True)
+    lines[1] = lines[1].replace('results/', '<results>/', 1)
+    log.write_text(''.join(lines))
+    os.utime(log, ns=(st.st_atime_ns, st.st_mtime_ns))
+    # collect reads the outputs of make: from the log, which it refuses
+    p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '-R', 'collect'], capture_output=True, text=True, cwd=proj)
+    errors = ''.join(f.read_text() for f in (proj / 'logs').glob('*.error'))
+    assert 'notation of an older snakeplusplus' in p.stdout + p.stderr + errors, p.stdout + p.stderr + errors
+
+
 def test_logs_with_full_paths_are_still_read(tmp_path):
-    """Logs written before pathvars were used in them have the full path on line 2."""
+    """Logs with full paths on line 2 and in the output list, as older versions wrote them."""
     proj = tmp_path / 'proj'
     _relocate_project(proj)
     _snakemake(proj)
     for log in (proj / 'logs').glob('*.log'):
         st = log.stat()
-        log.write_text(log.read_text().replace('<results>', str(proj / 'results'))
-                                      .replace('<resources>', str(proj / 'resources')))
+        lines = log.read_text().splitlines(keepends=True)
+        lines[1] = str(proj) + '/' + lines[1]
+        log.write_text(''.join(lines).replace('"./resources/', f'"{proj}/resources/'))
         os.utime(log, ns=(st.st_atime_ns, st.st_mtime_ns))
     p = _snakemake(proj, '-n')
     assert 'Nothing to be done' in p.stdout + p.stderr, p.stdout + p.stderr
