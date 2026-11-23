@@ -112,5 +112,22 @@ Snakemake runs as many jobs at once as fit in the cores given with `-c`.
 
 ## Conda environments
 
-`conda_env = 'envs/mrtrix.yaml'` on the rule runs its jobs in that conda environment, as
-Snakemake's `conda:` directive does, when Snakemake is started with `--use-conda`.
+`conda_env = 'envs/mrtrix.yaml'` on the rule gives its jobs that conda environment, when
+Snakemake is started with `--use-conda`: Snakemake creates it, and the commands that the job
+starts with `job.run()` or `job.shell()` run in it, activated as Snakemake's `shell()` activates
+it. Use it for programs the jobs call, such as a particular version of a tool.
+
+The Python code of the rule's `run()` itself, and the modules it imports, still run in the
+environment of Snakemake, as a `run:` block does in Snakemake. For a Python library that only the
+environment has, put the code that uses it in a script and run that with `job.run()`:
+
+```python
+class Old(SnakeRule):
+    """Convert with a library that only envs/oldlib.yaml has."""
+    conda_env = 'envs/oldlib.yaml'
+
+    def run(self, job, input, output, params, wildcards):
+        job.run(['python', 'workflow/scripts/convert.py', input.src, output.dst])
+```
+
+`python` there is the environment's, since its `bin/` comes first once it is activated.

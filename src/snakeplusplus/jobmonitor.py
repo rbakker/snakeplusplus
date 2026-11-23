@@ -224,6 +224,13 @@ sys.exit(code if code >= 0 else 128 - code)
 '''
 
 
+def _in_conda_env(env_address, cmd):
+    """`cmd`, run in a conda environment as Snakemake's shell() runs a command in it: through
+    bash, after sourcing conda's `activate` for that environment (Snakemake's Conda.shellcmd)."""
+    from snakemake.deployment.conda import Conda
+    return ['bash', '-c', Conda().shellcmd(env_address, 'exec "$@"'), 'bash', *[str(c) for c in cmd]]
+
+
 def _measured(report, cmd):
     """`cmd`, started through the launcher that measures its peak memory."""
     return [sys.executable, '-I', '-S', '-c', _LAUNCHER, report, *cmd]
@@ -1042,11 +1049,17 @@ class JobMonitor():
             formatter: Function that gets a list of output lines and returns the text to log,
                 e.g. to leave out progress bars. Only used with `update_interval`.
 
+        In a job of a rule with a conda environment (`conda_env`, with Snakemake's `--use-conda`),
+        the command runs in that environment, as with Snakemake's `shell()`. Python code of the
+        rule's `run()` itself still runs in the environment of Snakemake.
+
         Returns:
             The exit code and the output (stdout and stderr) of the command.
         """
 
-        print(f'Running process `{subprocess.list2cmdline(cmd)}`,\n=> output to {self.log_file}.')
+        conda_env = self.shell_context.get('conda_env')
+        in_env = f' (in conda environment {conda_env})' if conda_env else ''
+        print(f'Running process `{subprocess.list2cmdline([str(c) for c in cmd])}`{in_env},\n=> output to {self.log_file}.')
         extra = _check_extra_env(extra_env)
         if extra:
             env = dict(os.environ if env is None else env)
@@ -1055,14 +1068,15 @@ class JobMonitor():
                     env.pop(k, None)
                 else:
                     env[k] = v
-        self.log(f'Running command{_extra_env_text(extra)}:\n\n```\n{format_command(cmd)}\n```\n')
+        self.log(f'Running command{in_env}{_extra_env_text(extra)}:\n\n```\n{format_command(cmd)}\n```\n')
 
         # the command's output goes into a Markdown code block, closed even if the command
         # raises (e.g. a timeout), so that whatever follows is not swallowed by the block
         start = self._open_output_block()
         begin = datetime.now()
         try:
-            return_code, output, peak = self._run_process(cmd, cwd, timeout, env, update_interval, formatter)
+            started = _in_conda_env(conda_env, cmd) if conda_env else cmd
+            return_code, output, peak = self._run_process(started, cwd, timeout, env, update_interval, formatter)
         finally:
             self._close_output_block(start)
         self._command_finished(begin, return_code, peak)

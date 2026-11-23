@@ -568,7 +568,7 @@ class SnakeRule:
             `'all'`), `'cores/2'` or `'cores-2'`. A job gets at most `-c` threads; the number it got is
             `job.threads`, to pass on to the tool. Snakemake runs jobs side by side as long as
             their threads fit in `-c`.
-        conda_env: Conda environment for the jobs (with Snakemake's `--use-conda`).
+        conda_env: Conda environment in which job.run() and job.shell() start commands (with Snakemake's `--use-conda`).
         tmpdir_autodelete: If False, `job.tmpdir()` is kept when the job ends, and its location
             is written to the log. Can be set per instance: `myrule.tmpdir_autodelete = False`.
     """
