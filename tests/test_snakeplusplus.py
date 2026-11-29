@@ -2564,3 +2564,199 @@ def test_timeline_while_running(tmp_path):
         run.wait(timeout=180)
     p = subprocess.run([sys.executable, '-m', 'snakeplusplus.timeline'], cwd=tmp_path, capture_output=True, text=True)
     assert p.stdout.splitlines()[-1] == '4 of 6 jobs succeeded, 2 failed'   # broken, and the target
+
+
+def test_variants_example(tmp_path):
+    # the example of the page "Compare pipeline variants"
+    for name in ['Snakefile', 'config.yaml']:
+        shutil.copy(HERE.parent / 'examples/variants' / name, tmp_path / name)
+    p = subprocess.run([sys.executable, '-m', 'snakemake', '-c4'], cwd=tmp_path, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    rows = json.loads((tmp_path / 'results/compare/comparison.json').read_text())
+    assert [(r['scenario'], r['method'], r['cutoff'], r['labels']) for r in rows if r['subject'] == '01'] == [
+        ('qsiprep,csd', 'csd', 0.1, 'qsiprep'),        # defaults
+        ('qsiprep,ss3t', 'ss3t', 0.06, 'qsiprep'),     # the parameters of variant ss3t
+        ('legacy,csd', 'csd', 0.1, 'legacy')]          # switch('prep') chose t1_resample
+    ran = jobs_run(p)
+    # shared jobs run once: qsiprep for two scenarios, slant once per preprocessing
+    assert ran.count('qsiprep') == 2 and ran.count('t1_resample') == 2 and ran.count('slant') == 4
+    assert ran.count('tckgen') == 6
+    assert (tmp_path / 'logs/sub-01_tckgen(qsiprep,ss3t).log').exists()
+    # changing a variant's parameter reruns its jobs, and only those
+    p = subprocess.run([sys.executable, '-m', 'snakemake', '-c4', '-n', '--config',
+                        'variants={"fod": {"csd": {}, "ss3t": {"DwiFod": {"method": "ss3t"}, "Tckgen": {"cutoff": 0.05}}}}'],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs_run(p) == ['compare', 'everything', 'tckgen', 'tckgen']
+
+
+def _variant_rules():
+    from snakeplusplus import SnakeRule, Field
+
+    class Prep(SnakeRule):
+        result_template = 'sub-{subject}'
+        class OutputModel:
+            t1w: Path = Field('t1w.nii')
+
+    class Fod(SnakeRule):
+        result_template = 'sub-{subject}/{rule}({fod})'
+        class ParamModel:
+            method: str = 'csd'
+            lmax: int = 8
+        class OutputModel:
+            fod: Path = Field('fod.mif')
+
+    class Plain(SnakeRule):
+        result_template = 'sub-{subject}'
+        class ParamModel:
+            method: str = 'x'
+
+    return Prep, Fod, Plain
+
+
+def _builder_with(variants, **rules):
+    import snakeplusplus
+    snakeplusplus.configure(dict(logs='logs', results='results'), variants=variants)
+    builder = snakeplusplus._get_builder()
+    return builder._collect_rules(rules)
+
+
+def test_variants_are_checked():
+    Prep, Fod, Plain = _variant_rules()
+    ok = {'fod': {'csd': {}, 'ss3t': {'Fod': {'method': 'ss3t'}}}}
+    rules = _builder_with(ok, fod=Fod(), fod_fixed=Fod(method='msmt'))
+    by_variant = rules['fod']._snake_params['method']
+    assert by_variant(dict(subject='01', fod='ss3t')) == 'ss3t' and by_variant(dict(subject='01', fod='csd')) == 'csd'
+    assert rules['fod_fixed']._snake_params['method'] == 'msmt'    # the constructor has priority
+    with pytest.raises(ValueError, match=r"variants.fod.ss3t sets parameters of Plain, but no rule of class Plain has the wildcard \{fod\}"):
+        _builder_with({'fod': {'ss3t': {'Plain': {'method': 'y'}}}}, fod=Fod(), plain=Plain())
+    with pytest.raises(ValueError, match="variants.fod.ss3t sets parameters of Missing, but no rule of this pipeline has that class"):
+        _builder_with({'fod': {'ss3t': {'Missing': {'method': 'y'}}}}, fod=Fod())
+    with pytest.raises(ValueError, match="variants.fod.ss3t sets Fod.metod, but Fod has no such parameter"):
+        _builder_with({'fod': {'ss3t': {'Fod': {'metod': 'y'}}}}, fod=Fod())
+    with pytest.raises(ValueError, match=r"variants.fod.ss3t: Fod.lmax='many' is not valid"):
+        _builder_with({'fod': {'ss3t': {'Fod': {'lmax': 'many'}}}}, fod=Fod())
+    with pytest.raises(ValueError, match=r"variants.tracking: no rule has the wildcard \{tracking\}"):
+        _builder_with({'tracking': {'tckgen': {}}}, fod=Fod())
+    # foreach: values of a dimension must be variants
+    _builder_with(ok, fod=Fod())
+    with pytest.raises(ValueError, match="fod has no variant sst3; its variants are: csd, ss3t"):
+        Fod().foreach(subject=['01']).foreach([dict(fod='sst3')])
+
+
+def test_foreach_partial():
+    Prep, Fod, Plain = _variant_rules()
+    scenarios = [dict(prep='a', fod='csd'), dict(prep='a', fod='ss3t'), dict(prep='b', fod='csd')]
+
+    from snakeplusplus import SnakeRule
+    class Slant(SnakeRule):
+        result_template = 'sub-{subject}/{rule}({prep})'
+    loop = Slant().foreach(subject=['01']).foreach(scenarios, partial=True)
+    assert [m['prep'] for m in loop.members({})] == ['a', 'b']            # duplicates left out
+    with pytest.raises(TypeError, match=r"Slant has no wildcard\(s\) fod; it has: subject, prep. For dicts that describe more"):
+        Slant().foreach(scenarios)
+    with pytest.raises(TypeError, match="partial=True is for a list of dicts"):
+        Slant().foreach(prep=['a'], partial=True)
+
+
+def test_switch_is_checked():
+    import snakeplusplus
+    from snakeplusplus import SnakeRule, Field, switch
+    from typing import Literal
+    snakeplusplus.configure(dict(logs='logs', results='results'), variants={'prep': {'qsiprep': {}, 'legacy': {}}})
+    Prep, Fod, Plain = _variant_rules()
+
+    class Other(SnakeRule):
+        result_template = 'sub-{subject}'
+        class OutputModel:
+            t1w: Path = Field('t1w.nii')
+            n: int
+
+    class Slant(SnakeRule):
+        result_template = 'sub-{subject}/{rule}({prep})'
+        class InputModel:
+            t1w: Path
+        class ParamModel:
+            use_alt: bool = False
+            mode: Literal['fast', 'slow'] = 'fast'
+
+    class SlantOptional(Slant):
+        class InputModel:
+            t1w: Path | None = None
+
+    a, b = Prep(), Other()
+    Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('t1w')}))
+    SlantOptional().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))     # False: None
+    Slant().set_input(t1w=switch('mode', {'fast': a.get_output('t1w'), 'slow': b.get_output('t1w')}))
+    with pytest.raises(TypeError, match=r"no case for prep='legacy'. Add them, or annotate Slant.t1w as optional"):
+        Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w')}))
+    with pytest.raises(TypeError, match=r"prep cannot be 'qsiprp'; its values are: 'qsiprep', 'legacy'"):
+        SlantOptional().set_input(t1w=switch('prep', {'qsiprp': a.get_output('t1w')}))
+    with pytest.raises(TypeError, match=r"no case for use_alt=False"):
+        Slant().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))
+    with pytest.raises(TypeError, match=r"mode cannot be 'medium'"):
+        SlantOptional().set_input(t1w=switch('mode', {'medium': a.get_output('t1w')}))
+    with pytest.raises(TypeError, match=r"switch\('hemi', ...\): hemi is neither a wildcard nor a parameter of Slant"):
+        Slant().set_input(t1w=switch('hemi', {'L': a.get_output('t1w')}))
+    with pytest.raises(TypeError, match=r"Type mismatch: Other.n produces int, but Slant.t1w expects Path"):
+        Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('n')}))
+    with pytest.raises(TypeError, match=r"the case 'legacy' is None, but Slant.t1w does not admit None"):
+        Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w'), 'legacy': None}))
+    with pytest.raises(TypeError, match=r"takes the cases as a dict"):
+        switch('prep', qsiprep=a.get_output('t1w'))
+    from snakemake.ioutils import branch
+    with pytest.raises(TypeError, match=r"this is Snakemake's branch\(\).*use snakeplusplus's switch\(\)"):
+        Slant().set_input(t1w=branch(lambda wc: True, then='a.nii', otherwise='b.nii'))
+
+
+SWITCH_PARAM_SNAKEFILE = """
+from pathlib import Path
+import snakeplusplus
+from snakeplusplus import SnakeRule, target, Field, switch
+snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params', {}))
+
+class Expensive(SnakeRule):
+    class OutputModel:
+        x: Path = Field('x.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.x.write_text('alt')
+
+class Fit(SnakeRule):
+    class ParamModel:
+        use_alt: bool = False
+    class InputModel:
+        extra: Path | None = None
+    class OutputModel:
+        out: Path = Field('out.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.out.write_text(input.extra.read_text() if input.extra else 'plain')
+
+expensive = Expensive()
+fit = Fit().set_input(extra=switch('use_alt', {True: expensive.get_output('x')}))
+everything = target(fit)
+snakeplusplus.build(locals())
+"""
+
+
+def test_switch_on_a_parameter(tmp_path):
+    (tmp_path / 'Snakefile').write_text(SWITCH_PARAM_SNAKEFILE)
+    def run(*args):
+        return subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args], cwd=tmp_path,
+                              capture_output=True, text=True)
+    p = run()
+    assert p.returncode == 0 and jobs_run(p) == ['everything', 'fit'], p.stdout + p.stderr
+    assert (tmp_path / 'results/fit/out.txt').read_text() == 'plain'
+    p = run('--config', 'params={"Fit": {"use_alt": true}}')
+    assert sorted(jobs_run(p)) == ['everything', 'expensive', 'fit']
+    assert (tmp_path / 'results/fit/out.txt').read_text() == 'alt'
+    # the diagram has one dashed arrow per case
+    from snakeplusplus.diagram import load_pipeline, create_diagram
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmp_path)
+        builder = load_pipeline(str(tmp_path / 'Snakefile'))
+        create_diagram(builder, str(tmp_path / 'd.html'))
+    finally:
+        os.chdir(cwd)
+    page = (tmp_path / 'd.html').read_text()
+    assert '-.->' in page and 'use_alt=True' in page

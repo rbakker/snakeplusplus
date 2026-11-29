@@ -118,10 +118,18 @@ the file for a key value, the receiving job fails (or gets a `JobError`, if its 
 Split did not produce 'tracts' for hemi=X (it made: L, R; log-file: logs/sub-01_split.log)
 ```
 
-## Connections that depend on a parameter
+## Connections chosen per job: `switch()`
 
-An input that is only needed for some parameter values, e.g. one for an alternative method that
-takes long to compute, is connected with `when()`:
+`switch()` chooses a connection per job, by a wildcard or a parameter of the receiving rule. By a
+wildcard, e.g. a different preprocessing rule per pipeline variant:
+
+```python
+slant = Slant().set_input(t1w=switch('prep', {'qsiprep': qsiprep.get_output('t1w'),
+                                              'legacy': t1_resample.get_output('t1w')}))
+```
+
+By a parameter, e.g. an input that is only needed for an alternative method that takes long to
+compute:
 
 ```python
 class Fit(SnakeRule):
@@ -130,23 +138,34 @@ class Fit(SnakeRule):
     class InputModel:
         extra: Path | None = None
 
-fit = Fit().set_input(extra=expensive.get_output('x').when(use_alt=True))
+fit = Fit().set_input(extra=switch('use_alt', {True: expensive.get_output('x')}))
 ```
 
-For a job whose `use_alt` is not `True`, the `expensive` job is not run, and `input.extra` is
-`None`. The condition uses the job's final parameters: given to the constructor, from the
-config, the default, or a function of the wildcards. Changing the parameter reruns the job, as
-any parameter change does; switched on, the `expensive` jobs are run first.
+Each job depends only on the case it uses: for a job whose `use_alt` is not `True`, the
+`expensive` job is not run, and `input.extra` is `None`. A parameter's value is the job's final
+one: from the constructor, a variant, the config or the default. Changing it reruns the job, as
+any parameter change does.
 
-When the Snakefile is loaded, the parameters must exist in the receiving rule's `ParamModel`
-with valid values, and the input must admit `None`:
+When the Snakefile is loaded, snakeplusplus checks:
+
+- that the name is a wildcard or a parameter of the receiving rule;
+- the type of every case against the input, as for any connection;
+- that every value that can occur has a case, unless the input admits `None`, which a value
+  without a case then gets. The values are known for a `bool` parameter (`True`, `False`), a
+  parameter of type `Literal[...]`, and a dimension with [variants](../how-to/variants.md):
 
 ```
-TypeError: Fit.extra is connected with when(), so it is None when the condition does not hold;
-annotate it as optional, e.g. `extra: Path | None = None`
+TypeError: Slant.t1w: switch('prep', ...): no case for prep='legacy'. Add them, or annotate
+Slant.t1w as optional to get None for them
 ```
 
-In the diagram, such a connection is a dashed arrow, labelled with its condition.
+The cases are a dict, so that any value can be a case: `True`, a number, or a name with a dash.
+In the diagram, each case is a dashed arrow, labelled with its value.
+
+`when()` is the older form of a switch on parameters, kept for compatibility:
+`expensive.get_output('x').when(use_alt=True)` is `switch('use_alt', {True: expensive.get_output('x')})`.
+Snakemake's own `branch()` chooses only when the job runs; given to `set_input()`, it is refused
+with a pointer to `switch()`.
 
 ## What a job receives
 

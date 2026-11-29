@@ -22,10 +22,12 @@ job: `get_output('DRT_{hemi}')`. For outputs with several files, the keys are fi
 wildcards of the receiving rule. Both are checked when the Snakefile is loaded; see
 [Choosing an output per job](../concepts/connecting.md#choosing-an-output-per-job).
 
-## An input that depends on a parameter
+## A different rule per wildcard or parameter
 
-`get_output('x').when(use_alt=True)` makes the connection only for jobs with that parameter
-value; see [Connections that depend on a parameter](../concepts/connecting.md#connections-that-depend-on-a-parameter).
+`switch('prep', {'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')})`
+takes the input from another rule depending on the job's wildcard or parameter, and
+`switch('use_alt', {True: expensive.get_output('x')})` connects an input only for jobs with
+`use_alt=True`; see [Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch).
 
 ## Files that a checkpoint found
 
@@ -53,4 +55,4 @@ What you give up with a function:
 - **the diagram** shows no arrow for it, since the connection is only known per job; the rule's
   card lists the function.
 
-So use a function only when a pattern or `when()` cannot express the choice.
+So use a function only when a pattern or `switch()` cannot express the choice.

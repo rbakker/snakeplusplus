@@ -26,6 +26,7 @@ The examples on this page come from a small study with subjects and sessions, in
 | `foreach(session=function)` | the values that `function(wildcards)` returns |
 | `foreach([dict(subject='01', session='b'), ...])` | these combinations of wildcards |
 | `foreach(function)` | the dicts that `function(wildcards)` returns |
+| `foreach(SCENARIOS, partial=True)` | these dicts, reduced to the rule's wildcards, without duplicates; see [Compare pipeline variants](../how-to/variants.md#scenarios) |
 | `foreach(subject=find.get_output('subjects'))`, `foreach(find.get_output('sessions'))` | the values, or the dicts, that a checkpoint produced; see [Checkpoints](#checkpoints) |
 
 Chained calls are nested loops, outer first: `foreach(subject=SUBJECTS).foreach(session=['a'])`

@@ -14,6 +14,8 @@ Everything that `from snakeplusplus import *` provides. `Field` and `Json` are p
     options:
       members: false
 
+::: snakeplusplus.switch
+
 ::: snakeplusplus.OutputPromise
     options:
       members: [when]

@@ -18,7 +18,7 @@ from pathlib import Path
 from pydantic_core import PydanticUndefined
 
 import snakeplusplus
-from snakeplusplus import SnakeRule, TargetRule, LoopPromise, OutputPromise, _is_incomplete_checkpoint, _is_input_function, _short_type_name
+from snakeplusplus import SnakeRule, TargetRule, LoopPromise, OutputPromise, Switch, _is_incomplete_checkpoint, _is_input_function, _short_type_name
 
 
 def load_pipeline(snakefile, config=None, configfiles=None, workdir=None):
@@ -118,22 +118,32 @@ def mermaid_graph(rules):
         else:
             lines.append(f'    {node_id}["{label}"]')
 
+        connections = []
         for key, val in rule.inputs.items():
-            if not isinstance(val, OutputPromise):
-                continue
+            if isinstance(val, Switch):
+                # one dashed arrow per case, labelled with its value
+                connections += [(key, case, f'{val.name}={value!r}') for value, case in val.cases.items()
+                                if isinstance(case, OutputPromise)]
+            elif isinstance(val, OutputPromise):
+                connections.append((key, val, None))
+        for key, val, case_label in connections:
             source = val.rule_or_loop
             loop = source if isinstance(source, LoopPromise) else None
             source = loop.rule if loop else source
             if id(source) not in ids:
                 continue  # rule not assigned to a variable in the Snakefile
             source_id = ids[id(source)]
+            if loop and case_label:
+                key = f'{key}_{case_label}'
             edge_label = val.key or (key if not key.startswith('_') and not loop else '')
             if val.parser is not None:
                 edge_label += f' ⟶ {getattr(val.parser, "__name__", "parser")}()'
             if val.condition:
                 edge_label += ' if ' + ', '.join(f'{k}={v!r}' for k, v in val.condition.items())
+            if case_label:
+                edge_label += f' if {case_label}'
             edge = f'|"{_esc(edge_label)}"|' if edge_label else ''
-            arrow = '-.->' if val.condition else '-->'
+            arrow = '-.->' if val.condition or case_label else '-->'
             if loop:
                 agg_id = f'agg_{node_id}_{key}'
                 wc, count, checkpoint = _loop_label(loop)
@@ -171,6 +181,9 @@ def _connection(val):
         if val.condition:
             text += ' if ' + ', '.join(f'{k}={v!r}' for k, v in val.condition.items())
         return text
+    if isinstance(val, Switch):
+        return f"switch({val.name!r}): " + '; '.join(
+            f"{value!r} → {_connection(case) if case is not None else 'None'}" for value, case in val.cases.items())
     if _is_input_function(val):
         return f"function {getattr(val, '__name__', '')}(wildcards)"
     return str(val)
@@ -208,7 +221,10 @@ def rules_for(builder, target):
     jobs, _ = target_jobs(builder, target)
     needed = {id(rule) for rule, _ in jobs.values()}
     for rule, _ in list(jobs.values()):
+        vals = []
         for val in rule.inputs.values():
+            vals += list(val.cases.values()) if isinstance(val, Switch) else [val]
+        for val in vals:
             loop = val.rule_or_loop if isinstance(val, OutputPromise) else val
             for level in getattr(loop, 'levels', []):
                 fn = level[-1]

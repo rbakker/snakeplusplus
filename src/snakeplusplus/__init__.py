@@ -30,7 +30,7 @@ __all__ = [
     # what SnakeRule.run() receives
     'JobMonitor', 'JobResult', 'JobLoop', 'JobError',
     # Snakefile functions
-    'configure', 'target', 'build',
+    'configure', 'target', 'build', 'switch',
 ]
 
 
@@ -717,24 +717,16 @@ class SnakeRule:
                 value = value.get_output()
                 inputs[key] = value
 
-            if isinstance(value, OutputPromise):
-                value = value._for_receiver(self._wildcard_names())
-                inputs[key] = value
-                if value.condition:
-                    self._check_condition(key, value.condition, expected_type)
-                self._check_wildcards_provided(key, value)
-                unknown = value.key_wildcards - set(self._wildcard_names())
-                if unknown:
-                    raise TypeError(f"{type(self).__name__}.{key}: get_output({value.key!r}) uses "
-                                    f"{', '.join('{' + w + '}' for w in sorted(unknown))}, which is not a "
-                                    f"wildcard of {type(self).__name__}")
-                actual_type = value.annotation # validates rule.get_output() and foreach().get_output()
-                if not is_assignable(actual_type, expected_type):
-                    source = type(value._rule()).__name__ + ('.foreach(...)' if isinstance(value.rule_or_loop, LoopPromise) and not value.rule_or_loop.scalar else '')
-                    raise TypeError(
-                        f"Type mismatch: {source}.{value.key} produces {_short_type_name(actual_type)}, "
-                        f"but {type(self).__name__}.{key} expects {_short_type_name(expected_type)}"
-                    )
+            if isinstance(value, Switch):
+                inputs[key] = self._connect_switch(key, value, expected_type)
+            elif isinstance(value, OutputPromise):
+                inputs[key] = self._connect_promise(key, value, expected_type)
+            elif _is_snakemake_helper(value):
+                raise TypeError(
+                    f"{type(self).__name__}.{key}: this is Snakemake's {_is_snakemake_helper(value)}(), whose choice "
+                    f"is only known when the job runs. For a connection chosen by a wildcard or a parameter, "
+                    f"checked when the Snakefile is loaded, use snakeplusplus's switch(), e.g. "
+                    f"switch('prep', {{'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')}})")
             elif _is_input_function(value):
                 # input function, its result is only known at run time
                 pass
@@ -757,6 +749,118 @@ class SnakeRule:
 
         self.inputs = inputs
         return self
+
+
+    def _connect_promise(self, key, value, expected_type):
+        """A connection to another rule's output, as seen by this rule, checked: wildcards, keys,
+        and the type of the output against that of the input."""
+        value = value._for_receiver(self._wildcard_names())
+        if value.condition:
+            self._check_condition(key, value.condition, expected_type)
+        self._check_wildcards_provided(key, value)
+        unknown = value.key_wildcards - set(self._wildcard_names())
+        if unknown:
+            raise TypeError(f"{type(self).__name__}.{key}: get_output({value.key!r}) uses "
+                            f"{', '.join('{' + w + '}' for w in sorted(unknown))}, which is not a "
+                            f"wildcard of {type(self).__name__}")
+        actual_type = value.annotation # validates rule.get_output() and foreach().get_output()
+        if not is_assignable(actual_type, expected_type):
+            source = type(value._rule()).__name__ + ('.foreach(...)' if isinstance(value.rule_or_loop, LoopPromise) and not value.rule_or_loop.scalar else '')
+            raise TypeError(
+                f"Type mismatch: {source}.{value.key} produces {_short_type_name(actual_type)}, "
+                f"but {type(self).__name__}.{key} expects {_short_type_name(expected_type)}"
+            )
+        return value
+
+
+    def _connect_switch(self, key, switch_, expected_type):
+        """A connection chosen per job by a wildcard or a parameter of this rule, checked: the
+        name, the type of every case, and that every value that can occur has a case, unless
+        the input admits None."""
+        cls, name = type(self).__name__, switch_.name
+        where = f"{cls}.{key}: switch({name!r}, ...)"
+        is_wildcard = name in self._wildcard_names()
+        fields = self.ParamModel.model_fields
+        if is_wildcard and name in fields:
+            raise TypeError(f"{where}: {name} is both a wildcard and a parameter of {cls}")
+        if not is_wildcard and name not in fields:
+            raise TypeError(f"{where}: {name} is neither a wildcard nor a parameter of {cls}; its wildcards are: "
+                            f"{', '.join(self._wildcard_names()) or 'none'}; its parameters: {', '.join(fields) or 'none'}")
+        optional = is_assignable(type(None), expected_type)
+        cases = {}
+        for value, case in switch_.cases.items():
+            if is_wildcard:
+                value = str(value)
+            if case is None:
+                if not optional:
+                    raise TypeError(f"{where}: the case {value!r} is None, but {cls}.{key} does not admit None; "
+                                    f"annotate it as optional, e.g. `{key}: {_short_type_name(expected_type)} | None = None`")
+            else:
+                if isinstance(case, (SnakeRule, LoopPromise)):
+                    case = case.get_output()
+                if not isinstance(case, OutputPromise):
+                    raise TypeError(f"{where}: the case {value!r} must be a connection, e.g. rule.get_output('x'), "
+                                    f"or None; got {case!r}")
+                case = self._connect_promise(key, case, expected_type)
+            cases[value] = case
+        # the values that can occur, if they are known
+        possible = None
+        if is_wildcard:
+            variants = getattr(_builder, 'variants', {}) or {}
+            if name in variants:
+                possible = list(variants[name])
+        else:
+            annotation = fields[name].annotation
+            if annotation is bool:
+                possible = [True, False]
+            elif typing.get_origin(annotation) is typing.Literal:
+                possible = list(typing.get_args(annotation))
+            if possible is not None:
+                adapter, validated = TypeAdapter(annotation), {}
+                for v, c in cases.items():
+                    try:
+                        validated[adapter.validate_python(v)] = c
+                    except Exception:
+                        raise TypeError(f"{where}: {name} cannot be {v!r}; its values are: "
+                                        f"{', '.join(map(repr, possible))}") from None
+                cases = validated
+        if possible is not None:
+            impossible = [v for v in cases if v not in possible]
+            if impossible:
+                raise TypeError(f"{where}: {name} cannot be {', '.join(map(repr, impossible))}; "
+                                f"its values are: {', '.join(map(repr, possible))}")
+            missing = [v for v in possible if v not in cases]
+            if missing and not optional:
+                raise TypeError(f"{where}: no case for {name}={', '.join(map(repr, missing))}. Add them, or "
+                                f"annotate {cls}.{key} as optional to get None for them")
+        return Switch(name, cases, _is_wildcard=is_wildcard, _optional=optional)
+
+
+    def _switch_case(self, switch_, wildcards, params=None):
+        """The connection that `switch_` chooses for the job with these wildcards (and, in the
+        job itself, these resolved parameters), or None. A value without a case is an error for
+        an input that does not admit None."""
+        if switch_._is_wildcard:
+            w = wildcards
+            value = str(getattr(w, switch_.name) if hasattr(w, switch_.name) else w[switch_.name])
+        else:
+            if params is not None:
+                value = params.get(switch_.name)
+            else:
+                value = self._snake_params.get(switch_.name)
+                if callable(value):
+                    value = value(wildcards)
+            annotation = self.ParamModel.model_fields[switch_.name].annotation
+            try:
+                value = TypeAdapter(annotation).validate_python(value)
+            except Exception:
+                pass
+        if value in switch_.cases:
+            return switch_.cases[value]
+        if switch_._optional:
+            return None
+        raise JobError(f"{type(self).__name__}: switch({switch_.name!r}, ...) has no case for "
+                       f"{switch_.name}={value!r}; its cases are: {', '.join(map(repr, switch_.cases))}")
 
 
     def _check_condition(self, key, condition, expected_type):
@@ -814,9 +918,19 @@ class SnakeRule:
         missing = set(rule._wildcard_names()) - given - set(self._wildcard_names())
         if missing:
             names = ', '.join('{' + w + '}' for w in sorted(missing))
-            raise TypeError(f"{type(self).__name__}.{key}: {type(rule).__name__} has wildcard(s) {names}, "
-                            f"which neither the connection nor {type(self).__name__} provides; use "
-                            f".foreach(...) or .where(...) on {type(rule).__name__}")
+            receiver = type(self).__name__
+            dims = '(' + ','.join('{' + w + '}' for w in sorted(missing)) + ')'
+            template = self.result_template.rstrip('/')
+            if '{rule}' in template:
+                suggestion = template.replace('{rule}', '{rule}' + dims, 1)
+            elif template and not template.endswith('*') and '{' not in template.split('/')[-1]:
+                suggestion = template + dims        # ends with a name of its own, e.g. 'sub-{subject}/tckgen'
+            else:
+                suggestion = (template + '/' if template else '') + '{rule}' + dims
+            raise TypeError(f"{receiver}.{key}: {type(rule).__name__} has wildcard(s) {names}, which neither the "
+                            f"connection nor {receiver} provides. If the results of {receiver} depend on it, add it "
+                            f"to {receiver}'s result_template, e.g. {suggestion!r}; to combine the jobs of "
+                            f"{type(rule).__name__}, use .foreach(...) or .where(...) on it")
 
 
     def get_output(self, key=None, parser=None):
@@ -839,7 +953,7 @@ class SnakeRule:
         return OutputPromise(self, key, parser)
 
 
-    def foreach(self, *args, **kwargs):
+    def foreach(self, *args, partial=False, **kwargs):
         """A loop over jobs of this rule, to connect all their outputs at once. Each call adds one
         loop level, in one of these forms:
 
@@ -850,6 +964,10 @@ class SnakeRule:
           from a file;
         - `rule.foreach(subject=find.get_output('subjects'))` or `rule.foreach(find.get_output('sessions'))`:
           the values, or the dicts, that a checkpoint produced as an output.
+
+        With `partial=True`, the dicts may hold more than this rule's wildcards, e.g. scenarios
+        of pipeline variants: each dict is reduced to this rule's wildcards, and duplicates are
+        left out. Without it, keys that are not wildcards of the rule are an error.
 
         Chained calls are nested loops, outer first: `rule.foreach(subject=[...]).foreach(session=[...])`
         gives all combinations. A function gets the wildcards of the receiving job and of the outer
@@ -862,7 +980,7 @@ class SnakeRule:
             group = GroupStats().set_input(fa=fit.foreach(subject=subjects).get_output('fa'))
             ```
         """
-        return LoopPromise(self).foreach(*args, **kwargs)
+        return LoopPromise(self).foreach(*args, partial=partial, **kwargs)
 
 
     def where(self, **wildcards):
@@ -926,8 +1044,9 @@ class SnakeRule:
 
     # ---- internals, called by PipelineBuilder and Snakemake ---- #
 
-    def _configure(self,name,config_params):
+    def _configure(self,name,config_params,variants=None):
         self.name = name
+        constructor = set(self.params)
 
         # check for unused params
         unused = set(config_params) - set(self.ParamModel.model_fields)
@@ -948,6 +1067,45 @@ class SnakeRule:
             if not field.is_required()
         }
         self._snake_params.update(params)
+        self._apply_variants(variants or {}, constructor)
+
+
+    def _apply_variants(self, variants, constructor):
+        """Parameters that the variants of this rule's dimensions set for its class: they become
+        functions of the job's wildcards, with the constructor's value taking priority."""
+        cls, own = type(self).__name__, self._wildcard_names()
+        fields = self.ParamModel.model_fields
+        tables = {}  # parameter -> {dimension: {variant: value}}
+        for dim, values in variants.items():
+            if dim not in own:
+                continue
+            for value, classes in values.items():
+                for key, v in classes.get(cls, {}).items():
+                    if key not in fields:
+                        raise ValueError(f"variants.{dim}.{value} sets {cls}.{key}, but {cls} has no such "
+                                         f"parameter; its parameters are: {', '.join(fields) or 'none'}")
+                    try:
+                        TypeAdapter(fields[key].annotation).validate_python(v)
+                    except Exception as e:
+                        raise ValueError(f"variants.{dim}.{value}: {cls}.{key}={v!r} is not valid: {e}") from None
+                    tables.setdefault(key, {}).setdefault(dim, {})[value] = v
+        for key, table in tables.items():
+            if len(table) > 1:
+                raise ValueError(f"Rule {self.name} ({cls}): parameter {key} is set by the variants of "
+                                 f"{' and '.join(table)}; a parameter can depend on one dimension only")
+            if key in constructor:
+                continue  # the constructor's value has priority
+            (dim, per_value), = table.items()
+            base = self._snake_params.get(key)
+
+            def by_variant(wildcards, dim=dim, per_value=per_value, base=base):
+                value = str(getattr(wildcards, dim) if hasattr(wildcards, dim) else wildcards[dim])
+                if value in per_value:
+                    return per_value[value]
+                return base(wildcards) if callable(base) else base
+            by_variant.__name__ = f'variants.{dim}'
+            self._snake_params[key] = by_variant
+            self.params[key] = by_variant
 
 
     def _validate_param_values(self):
@@ -1018,6 +1176,8 @@ class SnakeRule:
                     job.result._loop_outputs[key] = LoopOutput(job.result, key, pattern, keys)
             job_inputs = {key: _dynamic(val, wildcards) for key, val in self.inputs.items()}
             for key, val in job_inputs.items():
+                if isinstance(val, Switch):
+                    val = job_inputs[key] = self._switch_case(val, wildcards, dict(raw_params.items()))
                 if isinstance(val, OutputPromise) and not self._condition_holds(val, wildcards, dict(raw_params.items())):
                     job_inputs[key] = None  # connected with when(), and its condition does not hold
             missing = [f"  {key}: {f}" for key, val in job_inputs.items()
@@ -1379,6 +1539,15 @@ class SnakeRule:
                 # file names: only those that exist are given to Snakemake, which would otherwise
                 # stop the whole run; the job itself fails with a clear message (see _run_job)
                 paths.append(lambda wildcards, key=key, val=val: self._existing_files(key, val, wildcards))
+            elif isinstance(val, Switch):
+                # only the case that the job's wildcard or parameter chooses
+                def switch_paths(wildcards, s=val):
+                    try:
+                        case = self._switch_case(s, wildcards)
+                    except JobError:
+                        return []  # no case: the job fails with that message
+                    return _promise_stamps(case, wildcards) if case is not None else []
+                paths.append(snake_checkpoint_magic(switch_paths))
             elif isinstance(val, OutputPromise):
                 # input via a SnakeRule or a loop over a SnakeRule; account for checkpoints here.
                 # A connection made with when() is left out for jobs whose parameters do not match.
@@ -1493,6 +1662,54 @@ class SnakeRule:
         )
 
 
+class Switch:
+    """A connection chosen per job, see `switch()`."""
+    def __init__(self, name, cases, _is_wildcard=None, _optional=None):
+        self.name = name
+        self.cases = dict(cases)
+        self._is_wildcard = _is_wildcard
+        self._optional = _optional
+
+    def __repr__(self):
+        return f"switch({self.name!r}, {{{', '.join(f'{v!r}: ...' for v in self.cases)}}})"
+
+
+def switch(name, cases=None, **keywords):
+    """A connection that depends on a wildcard or a parameter of the receiving rule: for each job,
+    the case for its value. A value without a case gives None, if the input admits it.
+
+    Example:
+        ```python
+        slant = Slant().set_input(t1w=switch('prep', {'qsiprep': qsiprep.get_output('t1w'),
+                                                      'legacy': t1_resample.get_output('t1w')}))
+        fit = Fit().set_input(extra=switch('use_alt', {True: expensive.get_output('x')}))
+        ```
+
+    Checked when the Snakefile is loaded: `name` must be a wildcard or a parameter of the
+    receiving rule, every case must fit the input's type, and every value that can occur needs
+    a case, unless the input admits None. The values that can occur are known for a dimension in
+    `configure(variants=...)`, a `bool` parameter, and a parameter of type `Literal[...]`. Each
+    job depends only on the case it uses: Snakemake does not run the others for it.
+    """
+    if not isinstance(name, str) or not name:
+        raise TypeError(f"switch() takes the name of a wildcard or a parameter, then the cases; got {name!r}")
+    if keywords or not isinstance(cases, dict) or not cases:
+        raise TypeError(f"switch({name!r}, ...) takes the cases as a dict, value -> connection, e.g. "
+                        f"switch({name!r}, {{'a': rule_a.get_output('x'), 'b': rule_b.get_output('x')}})")
+    return Switch(name, cases)
+
+
+def _is_snakemake_helper(value):
+    """'branch' or 'lookup' for the result of Snakemake's branch() or lookup(), else ''."""
+    module = getattr(type(value), '__module__', '') or ''
+    qualname = getattr(value, '__qualname__', '') or ''
+    if 'snakemake' in module or 'snakemake' in (getattr(value, '__module__', '') or ''):
+        for helper in ('branch', 'lookup'):
+            if helper in qualname or helper in type(value).__name__.lower():
+                return helper
+    return ''
+
+
 class OutputPromise:
     """A connection to an output of a rule or loop, as `get_output()` returns it, to pass to
     `set_input()` of another rule. It only describes the connection; the value is read per job."""
@@ -1570,7 +1787,10 @@ class OutputPromise:
         """Make this connection only for jobs whose parameters have these values, e.g.
         `expensive.get_output('x').when(use_alt=True)`. Otherwise the upstream job is not run and the
         input is None, so it must be annotated as optional, e.g. `Path | None`. The parameters are
-        those of the receiving rule; this is checked in its set_input()."""
+        those of the receiving rule; this is checked in its set_input().
+
+        Kept for compatibility: `switch()` is preferred, which also chooses by wildcard, and
+        between several connections. `x.when(use_alt=True)` is `switch('use_alt', {True: x})`."""
         if not params:
             raise TypeError("when() needs at least one parameter, e.g. when(use_alt=True)")
         return OutputPromise(self.rule_or_loop, self.key, self.parser, self.select, {**self.condition, **params})
@@ -1586,7 +1806,17 @@ class OutputPromise:
         return key
 
 
-def _loop_level(rule, args, kwargs):
+def _reduce_dicts(dicts, names):
+    """The dicts with only these keys, without duplicates, in their order."""
+    reduced = []
+    for d in dicts:
+        r = {k: v for k, v in d.items() if k in names}
+        if r not in reduced:
+            reduced.append(r)
+    return reduced
+
+
+def _loop_level(rule, args, kwargs, partial=False):
     """One loop level from the arguments of foreach(): checked here, so that mistakes are reported
     at the line of the Snakefile."""
     cls = type(rule).__name__
@@ -1602,6 +1832,8 @@ def _loop_level(rule, args, kwargs):
                         f"of dicts or function (foreach([dict(...), ...]))")
     if kwargs:
         (name, values), = kwargs.items()
+        if partial:
+            raise TypeError(f"{cls}.foreach({name}=..., partial=True): partial=True is for a list of dicts")
         if name not in names:
             raise TypeError(f"{cls} has no wildcard '{name}'; it has: {', '.join(names) or 'none'}")
         if isinstance(values, (SnakeRule, LoopPromise, OutputPromise)):
@@ -1616,8 +1848,16 @@ def _loop_level(rule, args, kwargs):
         return ('values', name, values)
     arg, = args
     if isinstance(arg, (SnakeRule, LoopPromise, OutputPromise)):
-        return ('dicts', _checkpoint_values(arg, 'dicts', f"{cls}.foreach(...)"))
+        arg = _checkpoint_values(arg, 'dicts', f"{cls}.foreach(...)")
     if callable(arg):
+        if partial:
+            fn = arg
+            def reduced(wildcards, fn=fn):
+                return _reduce_dicts(fn(wildcards), names)
+            reduced.__name__ = getattr(fn, '__name__', 'function')
+            if hasattr(fn, '_checkpoint_rule'):
+                reduced._checkpoint_rule = fn._checkpoint_rule
+            return ('dicts', reduced)
         return ('dicts', arg)
     if isinstance(arg, dict):
         raise TypeError(f"{cls}.foreach() got a single dict; use .where(**...) for a single job, or a list of dicts")
@@ -1625,9 +1865,14 @@ def _loop_level(rule, args, kwargs):
     for d in dicts:
         if not isinstance(d, dict):
             raise TypeError(f"{cls}.foreach() takes a list of dicts, but got an item {d!r}")
+    if partial:
+        dicts = _reduce_dicts(dicts, names)
+    for d in dicts:
         unknown = set(d) - set(names)
         if unknown:
-            raise TypeError(f"{cls} has no wildcard(s) {', '.join(sorted(unknown))}; it has: {', '.join(names) or 'none'}")
+            raise TypeError(f"{cls} has no wildcard(s) {', '.join(sorted(unknown))}; it has: "
+                            f"{', '.join(names) or 'none'}. For dicts that describe more than this rule, "
+                            f"e.g. scenarios, use foreach(..., partial=True)")
         for k, v in d.items():
             _check_values(cls, k, [v])
     return ('dicts', dicts)
@@ -1704,6 +1949,12 @@ def _check_values(cls, name, values):
         if isinstance(v, (list, tuple, dict, set)) or not str(v) or '/' in str(v):
             raise ValueError(f"{cls}: wildcard {name}={v!r} is not allowed: a wildcard value is a single, "
                              f"non-empty value without '/'")
+    variants = getattr(_builder, 'variants', None) or {}
+    if name in variants:
+        unknown = [v for v in values if str(v) not in variants[name]]
+        if unknown:
+            raise ValueError(f"{cls}: {name} has no variant {', '.join(map(str, unknown))}; its variants are: "
+                             f"{', '.join(variants[name])} (see variants in the config)")
 
 
 T = typing.TypeVar('T')
@@ -1838,9 +2089,9 @@ class LoopPromise:
         return not self.levels
 
 
-    def foreach(self, *args, **kwargs):
+    def foreach(self, *args, partial=False, **kwargs):
         """Add a nested loop level; see SnakeRule.foreach()."""
-        return LoopPromise(self.rule, self.levels + [_loop_level(self.rule, args, kwargs)], self.fixed)
+        return LoopPromise(self.rule, self.levels + [_loop_level(self.rule, args, kwargs, partial)], self.fixed)
 
 
     def where(self, **wildcards):
@@ -2098,6 +2349,7 @@ class PipelineBuilder:
         self.execution_started = False  # True once Snakemake starts running jobs (not in a dry run)
         self.syncing = False      # True while _sync_job_states() works out which jobs are outdated
         self.options = dict(_OPTIONS)  # see configure(options=...)
+        self.variants = {}  # see configure(variants=...)
         self.checkpoints = None   # Snakemake's `checkpoints`, for loops over a checkpoint's output
         self.checkpoint_cache = {}  # (log file, output, modification time) -> value of a checkpoint output
         self.missing_reported = set()  # (log file, input file) that were reported as missing
@@ -2109,8 +2361,9 @@ class PipelineBuilder:
         passed = {}
         for name, obj in namespace.items():
             if isinstance(obj, SnakeRule):
-                obj._configure(name,self.config_params.get(obj.__class__.__name__,{}))
+                obj._configure(name,self.config_params.get(obj.__class__.__name__,{}),self.variants)
                 passed[name] = obj
+        self._check_variants(passed)
 
         # parameters for a class that no rule has: most likely a typo, which would go unnoticed
         classes = {type(obj).__name__ for obj in passed.values()}
@@ -2124,6 +2377,26 @@ class PipelineBuilder:
                       f"that class{hint}", file=sys.stderr)
 
         return passed
+
+
+    def _check_variants(self, rules):
+        """Every dimension must be a wildcard of some rule, and each variant may only set
+        parameters of classes whose rules carry its dimension."""
+        for dim, values in self.variants.items():
+            carrying = [r for r in rules.values() if dim in r._wildcard_names()]
+            if not carrying:
+                raise ValueError(f"variants.{dim}: no rule has the wildcard {{{dim}}}; add it to the "
+                                 f"result_template of the rules whose results depend on it")
+            classes = {type(r).__name__ for r in carrying}
+            all_classes = {type(r).__name__ for r in rules.values()}
+            for value, settings in values.items():
+                for cls in settings:
+                    if cls not in all_classes:
+                        raise ValueError(f"variants.{dim}.{value} sets parameters of {cls}, but no rule of "
+                                         f"this pipeline has that class")
+                    if cls not in classes:
+                        raise ValueError(f"variants.{dim}.{value} sets parameters of {cls}, but no rule of "
+                                         f"class {cls} has the wildcard {{{dim}}}: add it to their result_template")
 
 
     def _check_writable_folders(self):
@@ -2282,6 +2555,11 @@ class PipelineBuilder:
                     val = _dynamic(val, _Wildcards(wildcards))
                 except Exception:
                     continue  # e.g. depends on a checkpoint that has not run yet
+            if isinstance(val, Switch):
+                try:
+                    val = rule._switch_case(val, _Wildcards(wildcards))
+                except Exception:
+                    val = None  # no case: the job will fail, and does not wait for any job
             if not isinstance(val, OutputPromise):
                 continue
             try:
@@ -2450,7 +2728,8 @@ def _apply_umask_to_snakemake_folder(umask):
 _OPTIONS = {'diagram': True, 'timeline': True}
 
 
-def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names=True,umask=None,options=None):
+def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names=True,umask=None,options=None,
+              variants=None):
     """Set up snakeplusplus; call it in the Snakefile before the rules are created.
 
     Args:
@@ -2465,6 +2744,11 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
             write it too, and colleagues can continue the pipeline. It applies to the jobs and the
             tools they run, whatever the umask of the person who runs the pipeline. Default: that
             person's own umask.
+        variants: Parameters per variant, usually `config.get('variants')`: for each dimension (a
+            wildcard, e.g. `fod`), its variants (the wildcard's values), and for each variant the
+            parameters per rule class, e.g. `{'fod': {'csd': {}, 'ss3t': {'DwiFod': {'method':
+            'ss3t'}}}}`. A job with `fod=ss3t` gets these parameters, unless its constructor sets
+            them. The values of a dimension in `foreach()` must be among its variants.
         options: Settings of snakeplusplus itself, e.g. from a `snakeplusplus:` section in the
             config: `diagram` and `timeline` (both True by default) let each target write a
             diagram and a timeline of its jobs into its result folder when it finishes.
@@ -2500,8 +2784,18 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
             options[k] = v.lower() == 'true'  # e.g. from snakemake --config on the command line
         elif not isinstance(v, bool):
             raise ValueError(f"configure(): option {k} must be true or false, got {v!r}")
+    variants = dict(variants or {})
+    for dim, values in variants.items():
+        if not isinstance(values, dict) or not values:
+            raise ValueError(f"configure(): variants.{dim} must map each variant to its parameters per rule "
+                             f"class, e.g. {{'csd': {{}}, 'ss3t': {{'DwiFod': {{'method': 'ss3t'}}}}}}")
+        for value, classes in values.items():
+            if not isinstance(classes, dict) or not all(isinstance(c, dict) for c in classes.values()):
+                raise ValueError(f"configure(): variants.{dim}.{value} must map rule classes to their "
+                                 f"parameters, e.g. {{'DwiFod': {{'method': 'ss3t'}}}}, or be empty: {{}}")
     _builder = PipelineBuilder(pathvars,config_params or {},env or {},retry_failed,check_names)
     _builder.options = {**_OPTIONS, **options}
+    _builder.variants = {dim: {str(v): (c or {}) for v, c in values.items()} for dim, values in variants.items()}
 
 
 def target(*rules_or_loops):

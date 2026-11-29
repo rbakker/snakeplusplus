@@ -67,6 +67,7 @@ nav:
       - Run external commands: how-to/external-commands.md
       - Continue when some jobs fail: how-to/failed-inputs.md
       - Choose an input per job: how-to/inputs-per-job.md
+      - Compare pipeline variants: how-to/variants.md
       - Temporary files: how-to/temporary-files.md
       - Reuse costly results: how-to/reuse-results.md
       - Document a pipeline: how-to/pipeline-documentation.md

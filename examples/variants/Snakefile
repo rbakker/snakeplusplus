@@ -1,0 +1,102 @@
+# Pipeline variants: two ways of preprocessing (different rules), and two FOD methods (different
+# parameters), compared in one run. Used for the page "Compare pipeline variants"; a test runs it.
+import json
+from pathlib import Path
+
+import snakeplusplus
+from snakeplusplus import SnakeRule, target, Field, JobLoop, switch
+
+configfile: 'config.yaml'
+
+# --8<-- [start:configure]
+snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'),
+                        variants=config.get('variants'))
+SCENARIOS = config['scenarios']
+SUBJECTS = ['01', '02']
+# --8<-- [end:configure]
+
+
+def write(path, **content):
+    path.write_text(json.dumps(content, sort_keys=True) + '\n')
+
+
+# --8<-- [start:rules]
+class Qsiprep(SnakeRule):
+    result_template = 'sub-{subject}'
+    class OutputModel:
+        t1w: Path = Field('t1w.json')
+    def run(self, job, input, output, params, wildcards):
+        write(output.t1w, made_by='qsiprep')
+
+
+class T1Resample(SnakeRule):
+    result_template = 'sub-{subject}'
+    class OutputModel:
+        t1w: Path = Field('t1w.json')
+    def run(self, job, input, output, params, wildcards):
+        write(output.t1w, made_by='legacy')
+
+
+class Slant(SnakeRule):
+    """Depends on the preprocessing: {prep} in its result template."""
+    result_template = 'sub-{subject}/{rule}({prep})'
+    class InputModel:
+        t1w: Path
+    class OutputModel:
+        labels: Path = Field('labels.json')
+    def run(self, job, input, output, params, wildcards):
+        write(output.labels, t1w=json.loads(input.t1w.read_text())['made_by'])
+
+
+class DwiFod(SnakeRule):
+    """Depends on the preprocessing and the FOD method."""
+    result_template = 'sub-{subject}/{rule}({prep},{fod})'
+    class InputModel:
+        labels: Path
+    class ParamModel:
+        method: str = 'csd'
+    class OutputModel:
+        fod: Path = Field('fod.json')
+    def run(self, job, input, output, params, wildcards):
+        write(output.fod, method=params.method, labels=json.loads(input.labels.read_text())['t1w'])
+
+
+class Tckgen(SnakeRule):
+    result_template = 'sub-{subject}/{rule}({prep},{fod})'
+    class InputModel:
+        fod: Path
+    class ParamModel:
+        cutoff: float = 0.1
+    class OutputModel:
+        tracks: Path = Field('tracks.json')
+    def run(self, job, input, output, params, wildcards):
+        write(output.tracks, cutoff=params.cutoff, **json.loads(input.fod.read_text()))
+
+
+class Compare(SnakeRule):
+    """All scenarios side by side."""
+    class InputModel:
+        tracks: JobLoop[Path]
+    class OutputModel:
+        table: Path = Field('comparison.json')
+    def run(self, job, input, output, params, wildcards):
+        rows = [dict(scenario=f'{wc.prep},{wc.fod}', subject=wc.subject, **json.loads(p.read_text()))
+                for wc, p in input.tracks.items()]
+        output.table.write_text(json.dumps(rows, indent=2) + '\n')
+# --8<-- [end:rules]
+
+
+# --8<-- [start:connections]
+qsiprep = Qsiprep()
+t1_resample = T1Resample()
+slant = Slant().set_input(t1w=switch('prep', {'qsiprep': qsiprep.get_output('t1w'),
+                                              'legacy': t1_resample.get_output('t1w')}))
+dwi_fod = DwiFod().set_input(labels=slant.get_output('labels'))
+tckgen = Tckgen().set_input(fod=dwi_fod.get_output('fod'))
+compare = Compare().set_input(
+    tracks=tckgen.foreach(subject=SUBJECTS).foreach(SCENARIOS, partial=True).get_output('tracks'))
+
+everything = target(compare)
+# --8<-- [end:connections]
+
+snakeplusplus.build(locals())

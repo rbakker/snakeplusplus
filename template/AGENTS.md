@@ -77,9 +77,14 @@ the Snakefile and in `config/config.yaml`, the entries of `config/samples.json`,
   `a.foreach([dict(subject='01', session='a'), dict(subject='02', session='b')])`, or, in a chain,
   a function of the outer wildcards: `.foreach(session=lambda wc: SESSIONS[wc.subject])`. Never
   pass two wildcards to one `foreach()`: that is an error, since it could mean all combinations
-  or pairs. `a.where(subject='01')` is a single job.
+  or pairs. `a.where(subject='01')` is a single job. A list of dicts with more keys than the
+  rule's wildcards, e.g. scenarios from the config, needs `foreach(SCENARIOS, partial=True)`.
+- A different upstream rule per wildcard or parameter: `switch('prep', {'a': x.get_output('t1w'),
+  'b': y.get_output('t1w')})`; prefer it to `when()`, which is kept for compatibility.
+- Pipeline variants: list them under `variants:` in the config, with their parameters per rule
+  class; see the how-to page "Compare pipeline variants".
 - An optional input can be connected to `None`, e.g. `set_input(mask=config.get('mask'))`.
-- Avoid input functions where a pattern, `when()` or a checkpoint output can say the same: they
+- Avoid input functions where a pattern, `switch()` or a checkpoint output can say the same: they
   lose the checks when the Snakefile is loaded, and the arrows in the diagram.
 
 ## Running

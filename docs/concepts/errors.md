@@ -14,7 +14,7 @@ that does not depend on data:
 | a misspelled parameter | `CountWords: unknown parameter(s) ['min_word']; CountWords.ParamModel has ['min_words']` |
 | connected types that do not fit | `Type mismatch: CountWords.foreach(...).words produces JobLoop[int], but Report.words expects JobLoop[Path]` |
 | an unknown input or output name | `Count.set_input(): unknown inputs: m; missing inputs: n. The inputs are: n` |
-| a wildcard that nothing provides | `GroupTable.values: Measure has wildcard(s) {session}, which neither the connection nor GroupTable provides; use .foreach(...) or .where(...) on Measure` |
+| a wildcard that nothing provides | `GroupTable.values: Measure has wildcard(s) {session}, which neither the connection nor GroupTable provides. If the results of GroupTable depend on it, add it to GroupTable's result_template, e.g. '{rule}({session})'; to combine the jobs of Measure, use .foreach(...) or .where(...) on it` |
 | a name in `run()` that is not defined | `CountWords.run, logs.smk line 31: name 'shutil' is not defined (missing import?)` |
 | a rule name that hides a name of Python or Snakemake | `'all' would hide Python's built-in all()` |
 | files of another user that block the run | see [Share a pipeline with colleagues](../how-to/shared-pipeline.md) |
