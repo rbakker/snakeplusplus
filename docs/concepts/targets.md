@@ -88,6 +88,23 @@ is known by its `name` only. The name must be a valid Python name, e.g. `cohort_
 
 Make `everything` before such a loop: the default target is the first target that is made.
 
+### Two targets at the same time
+
+A second Snakemake process can run in the same folder while the first is still running, e.g.
+`snakemake cohort_B` while `snakemake cohort_A` runs. Snakemake refuses it only when it would
+write a file that the first run uses, or use a file that the first run is about to write; for
+two cohorts that share no jobs, both run.
+
+!!! warning "Snakemake 9.17.0 and later: a finished run removes the locks of all runs"
+
+    Since Snakemake 9.17.0 (still so in 9.27.2), a run that finishes deletes the whole
+    `.snakemake/locks` folder, including the locks of runs that are still going. A run started
+    after that is not checked against them: it can start the same jobs again, and snakeplusplus
+    takes their jobs that are still running for interrupted ones (`.stale`).
+
+    So, while two runs share a folder: once one of them has finished, start no new run there
+    until the other has finished too. Snakemake 9.16 and earlier do not have this problem.
+
 A rule without wildcards is a target by itself: `snakemake count` runs the `count` job and what
 it needs, without a `target()` around it.
 
