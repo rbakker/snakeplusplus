@@ -67,6 +67,27 @@ The name of a target is the name of its variable: `test_run = target(...)` is ru
 `snakemake test_run`. A target is a rule of its own, so it also gets a log file,
 `logs/test_run.log`, which shows when the target was last completed.
 
+### Targets made in a loop
+
+Targets that come from data, e.g. one per cohort in the config, or one per tract, are made in a
+loop and named with `name=`:
+
+```python
+# config.yaml:  cohorts: {A: ['01', '02'], B: ['03', '04']}
+for cohort, subjects in config['cohorts'].items():
+    target(measure.foreach(subject=subjects), name=f'cohort_{cohort}')
+
+for tract in TRACTS:
+    target(tckgen.where(tract=tract).foreach(subject=SUBJECTS), name=tract.lower().replace('-', '_'))
+```
+
+`snakemake cohort_B` then runs the jobs of cohort B only, and writes its diagram and timeline to
+`results/cohort_B/`. A target with a `name` needs no variable; if it is stored in one anyway, it
+is known by its `name` only. The name must be a valid Python name, e.g. `cohort_A` but not
+`cohort-A`, and differ from the names of all other rules and targets.
+
+Make `everything` before such a loop: the default target is the first target that is made.
+
 A rule without wildcards is a target by itself: `snakemake count` runs the `count` job and what
 it needs, without a `target()` around it.
 

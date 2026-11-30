@@ -866,6 +866,44 @@ def test_target_needs_foreach_for_wildcards(tmp_path):
     assert 'target(): rule Prep has wildcards {subject}; use foreach(...)' in p.stderr
 
 
+def test_named_targets(tmp_path):
+    # targets made in a loop, named with name=; the first target made stays the default
+    loop = ("for s in ['a', 'b']:\n"
+            "    target(prep.where(subject=s), name=f'subject_{s}')\n")
+    snakefile = TARGETS_SNAKEFILE + loop + "named = target(summary, name='summary_only')\n"
+    p = run_targets(tmp_path, snakefile, 'subject_b')
+    assert p.returncode == 0, p.stderr
+    assert jobs_run(p) == ['prep', 'subject_b']
+    assert (tmp_path / 'results/subject_b/timeline.html').exists()
+    assert (tmp_path / 'logs/subject_b.log').exists()
+    # stored in a variable as well: known by its name only
+    p = run_targets(tmp_path, snakefile, 'summary_only')
+    assert p.returncode == 0, p.stderr
+    p = run_targets(tmp_path, snakefile, 'named', '-n')
+    assert p.returncode != 0
+    # the default target is still the first one made
+    p = run_targets(tmp_path, snakefile, '-n')
+    assert p.returncode == 0, p.stderr
+    assert 'preprocessing' in p.stdout and 'subject_a' not in p.stdout
+    # a named target before the others becomes the default
+    first = TARGETS_SNAKEFILE.replace("preprocessing = target(",
+                                      "target(summary, name='early')\npreprocessing = target(")
+    p = run_targets(tmp_path, first, '-n')
+    assert p.returncode == 0, p.stderr
+    assert 'early' in p.stdout and 'preprocessing' not in p.stdout
+
+
+def test_named_targets_are_checked(tmp_path):
+    cases = [("target(summary, name='everything')", "target(name='everything'): this name is already the name of a rule or target"),
+             ("target(summary, name='x')\ntarget(summary, name='x')", "target(name='x'): there is already a target with this name"),
+             ("target(summary, name='cohort-A')", "target(name='cohort-A'): a target name must be a valid Python name"),
+             ("target(summary, name='all')", "'all' would hide Python's built-in all()")]
+    for code, message in cases:
+        p = run_targets(tmp_path, TARGETS_SNAKEFILE + code + "\n", '-n')
+        assert p.returncode != 0, code
+        assert message in p.stdout + p.stderr, (code, p.stderr[-500:])
+
+
 def test_rule_names_that_would_break_snakemake(tmp_path):
     p = run_targets(tmp_path, TARGETS_SNAKEFILE.replace('everything =', 'all =').replace('summary', 'touch'), '-n')
     assert p.returncode != 0

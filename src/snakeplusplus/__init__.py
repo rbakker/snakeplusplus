@@ -3,6 +3,8 @@ from os import path as op
 import json
 from itertools import zip_longest
 import string
+import itertools
+import keyword
 import re
 import glob
 import sys
@@ -2344,6 +2346,7 @@ class PipelineBuilder:
         self.config_params = config_params
         self.env = env
         self.rules = {}           # name -> SnakeRule, filled by build()
+        self.named_targets = {}   # name -> TargetRule, from target(..., name=...)
         self.linemaps = None      # Snakemake line maps, for correct line numbers in error messages
         self.is_main_process = True  # False when Snakemake re-parses the Snakefile to run a job
         self.execution_started = False  # True once Snakemake starts running jobs (not in a dry run)
@@ -2359,8 +2362,16 @@ class PipelineBuilder:
     # And give the rules a unique name.
     def _collect_rules(self,namespace):
         passed = {}
-        for name, obj in namespace.items():
+        named = self.named_targets
+        for name, obj in list(namespace.items()) + list(named.items()):
             if isinstance(obj, SnakeRule):
+                if getattr(obj, '_target_name', None) is not None:
+                    if any(o is obj for o in passed.values()):
+                        continue  # a named target that is also stored in a variable: once, by its name
+                    name = obj._target_name
+                if name in passed:
+                    raise ValueError(f"target(name={name!r}): this name is already the name of a rule or "
+                                     f"target in the Snakefile; choose another")
                 obj._configure(name,self.config_params.get(obj.__class__.__name__,{}),self.variants)
                 passed[name] = obj
         self._check_variants(passed)
@@ -2677,7 +2688,8 @@ class PipelineBuilder:
 
         # the default target (for `snakemake` without target name): like in Snakemake, the first
         # target in the Snakefile; without target(), the first rule without wildcards
-        targets = [c for c in self.rules.values() if isinstance(c, TargetRule)]
+        targets = sorted((c for c in self.rules.values() if isinstance(c, TargetRule)),
+                         key=lambda c: getattr(c, '_target_order', -1))
         targets += [c for c in self.rules.values() if not c._wildcard_names()]
         if not targets:
             raise RuntimeError(f'None of the {len(self.rules)} rules can be a target, because they all have '
@@ -2798,7 +2810,7 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
     _builder.variants = {dim: {str(v): (c or {}) for v, c in values.items()} for dim, values in variants.items()}
 
 
-def target(*rules_or_loops):
+def target(*rules_or_loops, name=None):
     """A named target that runs all given rules and loops, e.g.
 
         preprocessing = target(preproc.foreach(all_subjects))
@@ -2807,7 +2819,18 @@ def target(*rules_or_loops):
     and then `snakemake preprocessing`. The name of the variable is the name of the target. The
     first target in the Snakefile is the default target, used when Snakemake gets no target name.
     A rule without wildcards is a target by itself; a rule with wildcards needs foreach().
+
+    Targets made in a loop, e.g. one per cohort in the config, get their name from `name`:
+
+        for cohort, subjects in config['cohorts'].items():
+            target(tckgen.foreach(subject=subjects), name=f'cohort_{cohort}')
+
+    Such a target needs no variable; if it is also stored in one, `name` is its name.
     """
+    if name is not None:
+        if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError(f"target(name={name!r}): a target name must be a valid Python name, "
+                             f"e.g. 'cohort_A': letters, digits and _, not starting with a digit")
     if not rules_or_loops:
         raise TypeError("target() needs at least one rule or loop")
     inputs = {}
@@ -2825,7 +2848,18 @@ def target(*rules_or_loops):
             hint = 'foreach(...)' if isinstance(item, SnakeRule) else 'foreach(...) with these wildcards'
             raise ValueError(f"target(): rule {type(rule).__name__} has wildcards {missing}; use {hint}")
         inputs[f'_{i}'] = item
-    return TargetRule().set_input(**inputs)
+    result = TargetRule().set_input(**inputs)
+    result._target_order = next(_target_counter)  # the default target is the first one made
+    if name is not None:
+        builder = _get_builder()
+        if name in builder.named_targets:
+            raise ValueError(f"target(name={name!r}): there is already a target with this name")
+        result._target_name = name
+        builder.named_targets[name] = result
+    return result
+
+
+_target_counter = itertools.count()
 
 
 def build(namespace,verbose=False):
