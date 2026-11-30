@@ -104,6 +104,7 @@ two cohorts that share no jobs, both run.
 
     So, while two runs share a folder: once one of them has finished, start no new run there
     until the other has finished too. Snakemake 9.16 and earlier do not have this problem.
+    Reported as [snakemake#4413](https://github.com/snakemake/snakemake/issues/4413).
 
 A rule without wildcards is a target by itself: `snakemake count` runs the `count` job and what
 it needs, without a `target()` around it.
