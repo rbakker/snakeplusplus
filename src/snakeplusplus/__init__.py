@@ -1147,7 +1147,7 @@ class SnakeRule:
             params, params_dict, setup_error = None, dict(raw_params.items()), e
 
         try:
-            descr = self._descr(wildcards)
+            descr = _job_description(self, wildcards)
             result_path = self.result_path(wildcards)
             output_patterns = {
                 key: partial_formatter.format(field.default, params=raw_params, **wildcards)
@@ -1167,7 +1167,7 @@ class SnakeRule:
                                       else list(self.OutputModel.model_fields)),
                         file_outputs=file_outputs, value_outputs=value_outputs,
                         shell_context=rule_context, linemaps=_get_builder().linemaps,
-                        params=params_dict, stamp_file=stamp, tmpdir_autodelete=self.tmpdir_autodelete,
+                        params=params_dict, wildcards=_as_dict(wildcards), stamp_file=stamp, tmpdir_autodelete=self.tmpdir_autodelete,
                         threads=rule_context.get('threads', 1)) as job:
             if setup_error:
                 raise setup_error
@@ -1524,12 +1524,6 @@ class SnakeRule:
             raise JobError(f'these inputs of {type(self).__name__} have a wrong type:\n' + '\n'.join(lines)) from None
 
 
-    def _descr(self, wildcards):
-        if len(wildcards):
-            d = dict(wildcards)
-            kvpairs = ','.join(f"{k}={v}" for k, v in d.items())
-            return f"{self.name}({type(self).__name__})<{kvpairs}>"
-        return self.name
 
 
     def _input_paths(self, snake_checkpoint_magic):
@@ -2336,6 +2330,19 @@ def _check_undefined_names(rules, linemaps=None):
     if problems:
         raise NameError('Undefined names in rule classes:\n' + '\n'.join(problems) +
                         '\n(if this is a false alarm, use snakeplusplus.configure(..., check_names=False))')
+
+
+def _job_description(rule, wildcards):
+    """The name of a job in its log's first line and in messages: `qsiprep(Qsiprep)<subject=01>`,
+    `report(Report)` for a job without wildcards, and only the name for a target. A function rather
+    than a method, so that no rule class can change it: other pipelines read the rule and class
+    names from it (see jobmonitor.read_log_header)."""
+    if isinstance(rule, TargetRule):
+        return rule.name
+    descr = f"{rule.name}({type(rule).__name__})"
+    if len(wildcards):
+        descr += '<' + ','.join(f"{k}={v}" for k, v in _as_dict(wildcards).items()) + '>'
+    return descr
 
 
 def _pipeline_folder(workflow):

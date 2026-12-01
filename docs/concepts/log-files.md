@@ -43,8 +43,8 @@ A log file is written as Markdown, so it reads well as plain text and in a Markd
 ````
 "count_words(CountWords)<name=fox>" started at 2026-10-22 11:37:19, saving output to
 results/text-fox/count_words/
-and using parameters
-{"min_words": 1}
+and using wildcards, parameters
+[{"name": "fox"}, {"min_words": 1}]
 [0:00:00] Running command:
 
 ```
@@ -74,8 +74,10 @@ Output mapping
 ````
 
 - **The header**: which job this is (variable name, class and wildcards), when it started, its
-  result folder, and the parameters on line 4, for reading (Snakemake keeps its own record of
-  them, to rerun the job when they change; see [When jobs rerun](reruns.md)).
+  result folder, and on line 4 its wildcards and parameters as JSON, `[{wildcards}, {parameters}]`
+  (Snakemake keeps its own record of the parameters, to rerun the job when they change; see
+  [When jobs rerun](reruns.md)). The header is the same for every rule, so that other tools and
+  pipelines can read it.
 - **The body**: what `run()` did. `job.run()` and `job.shell()` write each command, its output,
   and a line with its duration, exit code and peak memory; `job.log()` adds your own lines.
   Messages get the time since the job started; the output of commands is written as it is.

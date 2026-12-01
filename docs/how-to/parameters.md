@@ -29,13 +29,13 @@ For each parameter of a rule, in this order:
 ```
 
 Here `smooth` gets `width: 3` from the config, and `smooth_wide` keeps its `9`. The values a job
-used are on line 4 of its log file:
+used are on line 4 of its log file, after its wildcards:
 
 ```
 "smooth_wide(Smooth)<subject=01>" started at 2026-10-22 11:50:29, saving output to
 results/sub-01/smooth_wide/
-and using parameters
-{"method": "mean", "width": 9}
+and using wildcards, parameters
+[{"subject": "01"}, {"method": "mean", "width": 9}]
 ```
 
 Names and values from the config are checked when the Snakefile is loaded. A parameter that the

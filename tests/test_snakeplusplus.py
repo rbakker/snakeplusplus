@@ -128,9 +128,9 @@ def test_params_in_log(tmp_path):
     p = run_snakemake(tmp_path, {'Measure': {'fail_on': ['x']}})
     assert p.returncode == 0, p.stderr
     lines = (tmp_path / 'logs/sub-a_measure.log').read_text().splitlines()
-    assert lines[2:4] == ['and using parameters', '{"fail_on": ["x"]}']
+    assert lines[2] == 'and using wildcards, parameters' and lines[3].endswith(', {"fail_on": ["x"]}]')
     lines = (tmp_path / 'logs/runall.log').read_text().splitlines()
-    assert lines[2:4] == ['', '']  # no parameters
+    assert lines[2:4] == ['and using wildcards, parameters', '[{}, {}]']  # no wildcards, no parameters
 
 
 def test_nothing_to_do_after_success(tmp_path):
@@ -276,7 +276,7 @@ def test_cancel_inside_job_gives_stale(tmp_path):
             raise KeyboardInterrupt
     assert [f.name for f in log.parent.iterdir()] == ['x.stale']
     lines = (log.parent / 'x.stale').read_text().splitlines()
-    assert lines[2:4] == ['and using parameters', '{"a": 1, "b": 2}']
+    assert lines[2] == 'and using wildcards, parameters' and lines[3].endswith(', {"a": 1, "b": 2}]')
 
 
 def test_rerun_on_param_change(tmp_path):
@@ -866,6 +866,29 @@ def test_target_needs_foreach_for_wildcards(tmp_path):
     assert 'target(): rule Prep has wildcards {subject}; use foreach(...)' in p.stderr
 
 
+def test_read_log_header(tmp_path):
+    from snakeplusplus.jobmonitor import read_log_header
+    new = tmp_path / 'new.log'
+    new.write_text('"qsiprep(Qsiprep)<subject=01,session=1>" started at 2026-12-01 14:55:27, saving output to\n'
+                   'results/sub-01/ses-1/qsiprep/\nand using wildcards, parameters\n'
+                   '[{"session": "1", "subject": "01"}, {"resolution": 2.0}]\n')
+    h = read_log_header(new)
+    assert (h['rule'], h['cls'], h['prefix']) == ('qsiprep', 'Qsiprep', 'results/sub-01/ses-1/qsiprep/')
+    assert h['wildcards'] == {'session': '1', 'subject': '01'} and h['params'] == {'resolution': 2.0}
+    assert h['started'].isoformat() == '2026-12-01T14:55:27'
+    old = tmp_path / 'old.log'   # logged by earlier versions: parameters only, or two empty lines
+    old.write_text('"qsiprep(Qsiprep)<subject=01>" started at 2026-10-01 10:00:00, saving output to\n'
+                   'results/sub-01/qsiprep/\nand using parameters\n{"resolution": 2.0}\n')
+    h = read_log_header(old)
+    assert (h['cls'], h['wildcards'], h['params']) == ('Qsiprep', None, {'resolution': 2.0})
+    old.write_text('"everything" started at 2026-10-01 10:00:00, saving output to\nresults/everything/\n\n\n')
+    h = read_log_header(old)
+    assert (h['rule'], h['cls'], h['params']) == ('everything', None, {})
+    other = tmp_path / 'other.log'
+    other.write_text('Building DAG of jobs...\n')
+    assert read_log_header(other) is None and read_log_header(tmp_path / 'missing.log') is None
+
+
 def test_named_targets(tmp_path):
     # targets made in a loop, named with name=; the first target made stays the default
     loop = ("for s in ['a', 'b']:\n"
@@ -1276,7 +1299,7 @@ def test_tutorial_failure_and_fix(tmp_path):
                     'Hello_say_hello.log', 'Hola_convert_to_upper.error', 'Hola_say_hello.log',
                     'collect_greetings.error', 'everything.error']
     error = (tmp_path / 'logs/collect_greetings.error').read_text()
-    assert '"collect_greetings" did not run because 1 job(s) it depends on failed:' in error
+    assert '"collect_greetings(CollectGreetings)" did not run because 1 job(s) it depends on failed:' in error
     assert '(log-file: Hola_convert_to_upper.error)' in error
     # the fix: only what failed runs again
     assert jobs_run(run_tutorial(tmp_path, 'step3')) == ['collect_greetings', 'convert_to_upper', 'everything']
@@ -1926,7 +1949,7 @@ def test_logs_example_reruns(tmp_path):
     p = run()
     assert p.returncode == 0, p.stdout + p.stderr
     log = (tmp_path / 'logs/text-fox_count_words.log').read_text()
-    assert log.splitlines()[3] == '{"min_words": 1}'           # the parameters on line 4
+    assert log.splitlines()[3] == '[{"name": "fox"}, {"min_words": 1}]'   # wildcards and parameters on line 4
     assert '"words": 9' in log and '"upper": "upper.txt"' in log
 
     stricter = ('--config', 'params={"CountWords": {"min_words": 2}}')
@@ -1956,8 +1979,8 @@ def test_howto_example(tmp_path):
     p = run()
     assert p.returncode == 0, p.stdout + p.stderr
     # parameters: the config for smooth, the constructor for smooth_wide
-    assert read('logs/sub-01_smooth.log').splitlines()[3] == '{"method": "mean", "width": 3}'
-    assert read('logs/sub-01_smooth_wide.log').splitlines()[3] == '{"method": "mean", "width": 9}'
+    assert read('logs/sub-01_smooth.log').splitlines()[3] == '[{"subject": "01"}, {"method": "mean", "width": 3}]'
+    assert read('logs/sub-01_smooth_wide.log').splitlines()[3] == '[{"subject": "01"}, {"method": "mean", "width": 9}]'
     # outputs, and what a receiving job gets
     overview = json.loads(read('results/sub-01/inspect/overview.json'))
     assert overview['parts'] == ['part_aa', 'part_ab', 'part_ac'] and len(overview['values']) == 5

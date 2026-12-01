@@ -57,8 +57,8 @@ and a timeline of its jobs (see [Targets](concepts/targets.md#a-diagram-and-a-ti
 ````
 "say_hello(SayHello)<greeting=Hello>" started at 2026-10-04 21:25:30, saving output to
 results/Hello/say_hello/
-
-
+and using wildcards, parameters
+[{"greeting": "Hello"}, {}]
 [0:00:00] "say_hello(SayHello)<greeting=Hello>" completed in 0:00:00 (h:mm:ss), peak memory 98 MB (Python).
 
 Output mapping
@@ -109,8 +109,8 @@ The log file of a `ConvertToUpper` job now also shows the command:
 ````
 "convert_to_upper(ConvertToUpper)<greeting=Hello>" started at 2026-10-04 21:25:32, saving output to
 results/Hello/convert_to_upper/
-
-
+and using wildcards, parameters
+[{"greeting": "Hello"}, {}]
 [0:00:00] Running shell script:
 
 ```
@@ -200,7 +200,7 @@ cause:
 [0:00:00] Errors occurred:
 
 ```
-"collect_greetings" did not run because 1 job(s) it depends on failed:
+"collect_greetings(CollectGreetings)" did not run because 1 job(s) it depends on failed:
 - input 'files': logs/Hola_convert_to_upper
     Spanish is not supported yet
     (log-file: Hola_convert_to_upper.error)

@@ -80,7 +80,7 @@ A job whose input comes from a failed job does not run. Its `.error` file repeat
 error, so you do not need to look further:
 
 ```
-"word_report" did not run because 1 job(s) it depends on failed:
+"word_report(Report)" did not run because 1 job(s) it depends on failed:
 - input 'words': logs/text-short_count_words
     texts/short.txt has 1 words, fewer than min_words=2
     (log-file: text-short_count_words.error)

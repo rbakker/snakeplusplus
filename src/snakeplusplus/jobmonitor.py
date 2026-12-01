@@ -13,7 +13,7 @@ from pathlib import Path
 import shlex
 import linecache
 
-__all__ = ['JobMonitor', 'JobResult', 'JobError', 'UpstreamFailedError', 'CommandFailedError', 'format_command', 'escape_fences', 'replace_inner_extension', 'params_to_json', 'previous_run',
+__all__ = ['JobMonitor', 'JobResult', 'JobError', 'UpstreamFailedError', 'CommandFailedError', 'format_command', 'escape_fences', 'replace_inner_extension', 'params_to_json', 'job_identity_json', 'read_log_header', 'previous_run',
            'JOB_STATES', 'job_state_file']
 
 
@@ -331,6 +331,45 @@ def format_exception_remapped(exc_type, exc_value, tb, linemaps=None, skip_inter
 # parameters always give the same string (usable as identifier of the parameter set).
 def params_to_json(params):
     return json.dumps(params, sort_keys=True, default=str, ensure_ascii=False)
+
+
+# The fourth line of a log: the job's wildcards and parameters, as `[{wildcards}, {parameters}]`
+# with sorted keys. Wildcards and parameters may have the same name, so they are kept apart.
+def job_identity_json(wildcards, params):
+    return params_to_json([dict(wildcards or {}), dict(params or {})])
+
+
+_LOG_FIRST_LINE = re.compile(r'^"(\w+)(?:\((\w+)\)(?:<.*>)?)?" started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d), '
+                             r'saving output to$')
+
+
+def read_log_header(log_file):
+    """What a job's log says about the job, without its Snakefile: a dict with `rule` and `cls`
+    (the rule and class names; `cls` is None for a job without wildcards), `started` (datetime),
+    `prefix` (the result folder or prefix, as logged: relative to the pipeline's working directory,
+    or absolute), `wildcards` and `params` (dicts, or None if the log does not say), or None if the
+    file is not a snakeplusplus log. Reads logs of earlier versions too, which logged only the
+    parameters ('and using parameters')."""
+    try:
+        with open(log_file, encoding='utf-8', errors='replace') as fp:
+            lines = [fp.readline().rstrip('\n') for _ in range(4)]
+    except OSError:
+        return None
+    m = _LOG_FIRST_LINE.match(lines[0])
+    if not m:
+        return None
+    header = dict(rule=m.group(1), cls=m.group(2), started=datetime.strptime(m.group(3), '%Y-%m-%d %H:%M:%S'),
+                  prefix=from_logged_path(lines[1].rstrip('* ')), wildcards=None, params=None)
+    try:
+        if lines[2] == 'and using wildcards, parameters':
+            header['wildcards'], header['params'] = json.loads(lines[3])
+        elif lines[2] == 'and using parameters':
+            header['params'] = json.loads(lines[3])
+        elif lines[2] == '':
+            header['params'] = {}
+    except (ValueError, TypeError):
+        pass
+    return header
 
 
 # Builds the error message for a job that depends on failed jobs.
@@ -826,7 +865,7 @@ class JobMonitor():
     It can also be used without snakeplusplus rules, in a plain Snakemake rule, as
     `with JobMonitor(log[0], 'my job') as job: ...`.
     """
-    def __init__(self,log_file,job_name='Job',result_folder_or_prefix=None,output_patterns=None,output_names=None,shell_context=None,linemaps=None,params=None,stamp_file=None,tmpdir_autodelete=True,threads=1,value_outputs=None,file_outputs=None):
+    def __init__(self,log_file,job_name='Job',result_folder_or_prefix=None,output_patterns=None,output_names=None,shell_context=None,linemaps=None,params=None,wildcards=None,stamp_file=None,tmpdir_autodelete=True,threads=1,value_outputs=None,file_outputs=None):
         if isinstance(log_file,str):
             self.log_file = log_file
         else:
@@ -836,6 +875,7 @@ class JobMonitor():
         self.markdown = self.log_file.endswith('.md')
         self.shell_context = shell_context or {}
         self.params = params      # dict, written to line 4 of the log as single-line JSON
+        self.wildcards = wildcards  # dict, written to line 4 too, before the parameters
         self.linemaps = linemaps  # Snakemake's line maps, to report correct line numbers in the Snakefile
         self.stamp_file = stamp_file  # file that Snakemake tracks as the job's output, written on completion
 
@@ -879,10 +919,7 @@ class JobMonitor():
         with open(self.running_log,'wt') as fp:
             # the result prefix as it is; the folder is created when the job writes there
             fp.write(f'"{self.job_name}" started at {self.started:%Y-%m-%d %H:%M:%S}, saving output to\n{to_logged_path(self.result._prefix)}\n')
-            if self.params:
-                fp.write(f'and using parameters\n{params_to_json(self.params)}\n')
-            else:
-                fp.write('\n\n')
+            fp.write(f'and using wildcards, parameters\n{job_identity_json(self.wildcards, self.params)}\n')
 
         # one file per job: remove the files of a previous run of this job
         self._remove_other_states(keep='.running')
