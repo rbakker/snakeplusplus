@@ -97,6 +97,9 @@ the Snakefile and in `config/config.yaml`, the entries of `config/samples.json`,
   'b': y.get_output('t1w')})`; prefer it to `when()`, which is kept for compatibility.
 - Pipeline variants: list them under `variants:` in the config, with their parameters per rule
   class; see the how-to page "Compare pipeline variants".
+- Results that another pipeline with the same rule already has: `Rule().reuse_from(folder)`,
+  read-only; jobs it does not have, or has with other parameters, run here. See the how-to page
+  "Use results of another pipeline".
 - An optional input can be connected to `None`, e.g. `set_input(mask=config.get('mask'))`.
 - Avoid input functions where a pattern, `switch()` or a checkpoint output can say the same: they
   lose the checks when the Snakefile is loaded, and the arrows in the diagram.

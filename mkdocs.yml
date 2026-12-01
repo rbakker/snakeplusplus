@@ -70,6 +70,7 @@ nav:
       - Compare pipeline variants: how-to/variants.md
       - Temporary files: how-to/temporary-files.md
       - Reuse costly results: how-to/reuse-results.md
+      - Use results of another pipeline: how-to/reuse-other-pipeline.md
       - Document a pipeline: how-to/pipeline-documentation.md
       - Share a pipeline with colleagues: how-to/shared-pipeline.md
   - Comparison with other tools: comparison.md

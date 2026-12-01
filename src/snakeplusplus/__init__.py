@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from pydantic import BaseModel, Field, ConfigDict, TypeAdapter, Json
 from pydantic_core import PydanticUndefined
 
-from .jobmonitor import JobMonitor, JobResult, LoopOutput, JobError, UpstreamFailedError, previous_run, format_upstream_failures, format_exception_remapped, replace_inner_extension, job_state_file, JOB_STATES, STAMP_DIR, blocked_paths, permission_advice, from_logged_path, is_elsewhere
+from .jobmonitor import JobMonitor, JobResult, LoopOutput, JobError, UpstreamFailedError, previous_run, format_upstream_failures, format_exception_remapped, replace_inner_extension, job_state_file, JOB_STATES, STAMP_DIR, blocked_paths, permission_advice, from_logged_path, is_elsewhere, read_log_header, params_to_json
 
 import inspect
 import pathlib
@@ -517,7 +517,7 @@ def _promise_stamps(promise, wildcards):
     source = promise.rule_or_loop
     if isinstance(source, LoopPromise):
         return source._input_stamps(wildcards)
-    return source._stamp_path(source._own_wildcards(wildcards))
+    return source._input_stamp(wildcards)
 
 
 def _is_input_function(val):
@@ -681,6 +681,61 @@ class SnakeRule:
                     TypeAdapter(fields[key].annotation).validate_python(value)
                 except ValidationError as e:
                     raise ValueError(f"{type(self).__name__}: invalid value for parameter {key!r}.\n{e}") from None
+
+
+    def reuse_from(self, folder, logs='logs', instance=None):
+        """Take the results of this rule's jobs from another pipeline where it has them, strictly
+        read-only, and run only the other jobs here, e.g.
+
+            qsiprep = Qsiprep().reuse_from('/pipelines/preprocessing')
+
+        `folder` is the other pipeline's working directory, `logs` its log folder (relative to
+        `folder`, or absolute). Its jobs of the same class are found from their log files, and a
+        job of this rule takes the results of the job there with the same wildcards, if that job
+        completed (a `.log` file) with the same parameters. Otherwise the job runs here, as usual,
+        with a line in the console that says why. `instance` is the rule's name in the other
+        pipeline, needed only if it has several rules of this class.
+
+        Nothing in the other pipeline is changed. Keeping its results up to date is up to that
+        pipeline; when a job there runs again, the jobs here that use it run again too.
+        """
+        self._reuse = _Reuse(self, folder, logs, instance)
+        return self
+
+
+    def _reused(self, wildcards):
+        """The log file of the other pipeline's job whose results this job takes (see reuse_from()),
+        or None if the job runs here."""
+        reuse = getattr(self, '_reuse', None)
+        return reuse.log_for(wildcards) if reuse is not None else None
+
+
+    def _source_log(self, wildcards):
+        """The log of the job that gives the results for `wildcards`: here, or in another pipeline."""
+        wildcards = self._own_wildcards(wildcards)
+        return self._reused(wildcards) or self.log_path(wildcards)
+
+
+    def _source_result(self, wildcards):
+        """The JobResult of a finished job, here or in another pipeline."""
+        wildcards = self._own_wildcards(wildcards)
+        reused = self._reused(wildcards)
+        if reused:
+            return JobResult(reused, base=self._reuse.folder)
+        return JobResult(self.log_path(wildcards))
+
+
+    def _input_stamp(self, wildcards):
+        """The file Snakemake waits for, for a job's results: its stamp, or for a job of another
+        pipeline that is reused, its log there (so that its jobs here rerun when it changes)."""
+        wildcards = self._own_wildcards(wildcards)
+        return self._reused(wildcards) or self._stamp_path(wildcards)
+
+
+    def _job_params_json(self, wildcards):
+        """The final parameters of a job, as they are logged, computed while the Snakefile is loaded."""
+        raw = {k: (v(_Wildcards(wildcards)) if callable(v) else v) for k, v in self._snake_params.items()}
+        return params_to_json(self.ParamModel(**raw).model_dump(mode='json'))
 
 
     def set_input(self, **inputs):
@@ -1401,7 +1456,8 @@ class SnakeRule:
         for key, val in job_inputs.items():
             if not isinstance(val, OutputPromise):
                 continue
-            logs = val.rule_or_loop.log_path(wildcards)  # a failed loop iterator raises here
+            source = val.rule_or_loop  # a failed loop iterator raises below
+            logs = source.log_path(wildcards) if isinstance(source, LoopPromise) else source._source_log(wildcards)
             logs = logs if isinstance(logs, list) else [logs]
             errors = [(log, JobError._from_log(log)) for log in logs]
             errors = [(log, err) for log, err in errors if err is not None]
@@ -1418,10 +1474,10 @@ class SnakeRule:
 
 
     def _resolve(self, wildcards, key, parser, failed={}, select=()):
-        log = self.log_path(wildcards)
+        log = self._source_log(wildcards)
         if log in failed:
             return failed[log]  # parsers are not applied to a failed job's output
-        val = self._read_output(JobResult(log), key, wildcards, select)
+        val = self._read_output(self._source_result(wildcards), key, wildcards, select)
         return _apply_parser(parser, val, wildcards)
 
 
@@ -2171,8 +2227,9 @@ class LoopPromise:
         members = self.members(wildcards)
         values = []
         for wc in members:
-            log = self.rule.log_path(wc)
-            values.append(failed[log] if log in failed else self.rule._read_output(JobResult(log), key, wc, select))
+            log = self.rule._source_log(wc)
+            values.append(failed[log] if log in failed else
+                          self.rule._read_output(self.rule._source_result(wc), key, wc, select))
         if self.scalar:
             val = values[0]
         else:
@@ -2200,7 +2257,7 @@ class LoopPromise:
     # The log_path of a loop contains a list with all log_paths of its members.
     # _wildcard_iterator may depend on a checkpoint.
     def log_path(self,parent_wildcards=None):
-        val = [ self.rule.log_path(wc) for wc in self.members(parent_wildcards) ]
+        val = [ self.rule._source_log(wc) for wc in self.members(parent_wildcards) ]
         return val[0] if self.scalar else val
 
 
@@ -2212,7 +2269,7 @@ class LoopPromise:
     def _input_stamps(self, parent_wildcards):
         try:
             members = self.members(parent_wildcards)
-            stamps = [self.rule._stamp_path(self.rule._own_wildcards(wc)) for wc in members]
+            stamps = [self.rule._input_stamp(wc) for wc in members]
             return stamps[0] if self.scalar else stamps
         except LoopError as e:
             builder = _get_builder()
@@ -2330,6 +2387,82 @@ def _check_undefined_names(rules, linemaps=None):
     if problems:
         raise NameError('Undefined names in rule classes:\n' + '\n'.join(problems) +
                         '\n(if this is a false alarm, use snakeplusplus.configure(..., check_names=False))')
+
+
+class _Reuse:
+    """The jobs of a rule in another pipeline, found from its log files (see SnakeRule.reuse_from)."""
+
+    def __init__(self, rule, folder, logs, instance):
+        self.rule, self.instance = rule, instance
+        self.folder = op.abspath(op.expanduser(str(folder)))
+        self.logs = op.join(self.folder, op.expanduser(str(logs)))
+        where = f"{type(rule).__name__}().reuse_from({str(folder)!r})"
+        if not op.isdir(self.logs):
+            raise FileNotFoundError(f"{where}: the log folder {self.logs} does not exist; give the other "
+                                    f"pipeline's working directory, and its log folder with logs=... if it is "
+                                    f"not 'logs'")
+        self._where = where
+        self._jobs = None       # {wildcards as a sorted tuple: (log file, header)}, read when first needed
+        self._decided = {}      # {wildcards as a sorted tuple: log file or None}
+
+    def _scan(self):
+        cls = type(self.rule).__name__
+        found = {}  # rule name -> {key: (log, header)}
+        for root, dirs, files in os.walk(self.logs):
+            for name in files:
+                if not name.endswith('.log'):
+                    continue  # a job that failed, was interrupted or is running: not usable
+                log = op.join(root, name)
+                header = read_log_header(log)
+                if not header or header['cls'] != cls or header['wildcards'] is None:
+                    continue
+                if self.instance is not None and header['rule'] != self.instance:
+                    continue
+                key = tuple(sorted(header['wildcards'].items()))
+                found.setdefault(header['rule'], {})[key] = (log, header)
+        if self.instance is None and len(found) > 1:
+            raise ValueError(f"{self._where}: the pipeline there has several rules of class {cls}: "
+                             f"{', '.join(sorted(found))}; choose one with instance=...")
+        jobs = next(iter(found.values()), {})
+        ours = set(self.rule._wildcard_names())
+        theirs = {frozenset(k for k, _ in key) for key in jobs}
+        if jobs and frozenset(ours) not in theirs:
+            raise ValueError(f"{self._where}: its {cls} jobs have the wildcard(s) "
+                             f"{', '.join(sorted(next(iter(theirs)))) or 'none'}, this rule has "
+                             f"{', '.join(sorted(ours)) or 'none'}: their results cannot be matched")
+        return jobs
+
+    def log_for(self, wildcards):
+        """The other pipeline's log for a job of this rule, if it can be reused; else None, with a
+        line in the console (once per job) that says why the job runs here."""
+        wildcards = {k: str(wildcards[k]) for k in self.rule._wildcard_names()}
+        key = tuple(sorted(wildcards.items()))
+        if key in self._decided:
+            return self._decided[key]
+        if self._jobs is None:
+            self._jobs = self._scan()
+        log, reason = None, None
+        if key not in self._jobs:
+            reason = 'it has not completed there'
+        else:
+            theirs, header = self._jobs[key]
+            ours = json.loads(self.rule._job_params_json(wildcards))
+            if header['params'] is None:
+                reason = 'its log there does not record the parameters'
+            elif header['params'] != ours:
+                diffs = [f"{k} {header['params'].get(k, '(not set)')!r} there, {ours.get(k, '(not set)')!r} here"
+                         for k in sorted(set(ours) | set(header['params']))
+                         if header['params'].get(k) != ours.get(k)]
+                reason = 'its parameters differ: ' + '; '.join(diffs)
+            else:
+                log = theirs
+        self._decided[key] = log
+        builder = _get_builder()
+        if reason and builder.is_main_process:
+            job = op.basename(op.splitext(self.rule.log_path(wildcards))[0])
+            print(f"Note: job {job} is not reused from {self.folder}, because {reason}; it runs here",
+                  file=sys.stderr)
+        return log
 
 
 def _job_description(rule, wildcards):
@@ -2521,6 +2654,8 @@ class PipelineBuilder:
                                  f"their names differ.")
 
         def visit(rule, wildcards):
+            if rule._reused(wildcards):
+                return False  # another pipeline's job: never changed here, and up to that pipeline
             log = rule.log_path(wildcards)
             check_unique(log, 'log file', rule, wildcards)
             check_unique(rule.result_path(wildcards), 'result folder or prefix', rule, wildcards)

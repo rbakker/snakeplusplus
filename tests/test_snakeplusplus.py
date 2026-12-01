@@ -879,14 +879,147 @@ def test_read_log_header(tmp_path):
     old = tmp_path / 'old.log'   # logged by earlier versions: parameters only, or two empty lines
     old.write_text('"qsiprep(Qsiprep)<subject=01>" started at 2026-10-01 10:00:00, saving output to\n'
                    'results/sub-01/qsiprep/\nand using parameters\n{"resolution": 2.0}\n')
-    h = read_log_header(old)
-    assert (h['cls'], h['wildcards'], h['params']) == ('Qsiprep', None, {'resolution': 2.0})
+    h = read_log_header(old)   # the wildcards from the first line
+    assert (h['cls'], h['wildcards'], h['params']) == ('Qsiprep', {'subject': '01'}, {'resolution': 2.0})
     old.write_text('"everything" started at 2026-10-01 10:00:00, saving output to\nresults/everything/\n\n\n')
     h = read_log_header(old)
-    assert (h['rule'], h['cls'], h['params']) == ('everything', None, {})
+    assert (h['rule'], h['cls'], h['wildcards'], h['params']) == ('everything', None, None, {})
     other = tmp_path / 'other.log'
     other.write_text('Building DAG of jobs...\n')
     assert read_log_header(other) is None and read_log_header(tmp_path / 'missing.log') is None
+
+
+REUSE_RULE = """
+from pathlib import Path
+from snakeplusplus import SnakeRule, Field
+class Prep(SnakeRule):
+    result_template = 'sub-{subject}/{rule}'
+    class ParamModel:
+        resolution: float = 2.0
+    class OutputModel:
+        dwi: Path = Field('dwi.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.dwi.write_text(f'{wildcards.subject} {params.resolution}')
+"""
+
+REUSE_OLD = """
+import snakeplusplus
+from snakeplusplus import target
+from prep_rule import Prep
+snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'))
+prep = Prep()
+everything = target(prep.foreach(subject=['01', '02']))
+snakeplusplus.build(locals())
+"""
+
+REUSE_NEW = """
+from pathlib import Path
+import snakeplusplus
+from snakeplusplus import SnakeRule, Field, target
+from prep_rule import Prep
+snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'))
+
+class Fod(SnakeRule):
+    result_template = 'sub-{subject}/{rule}'
+    class InputModel:
+        dwi: Path
+    class OutputModel:
+        fod: Path = Field('fod.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.fod.write_text(str(input.dwi) + ': ' + input.dwi.read_text())
+
+prep = Prep().reuse_from(OLD)
+fod = Fod().set_input(dwi=prep.get_output('dwi'))
+everything = target(fod.foreach(subject=['01', '02', '03']))
+snakeplusplus.build(locals())
+"""
+
+
+def test_reuse_from(tmp_path):
+    old, new = tmp_path / 'old', tmp_path / 'new'
+    for folder in (old, new):
+        folder.mkdir()
+        (folder / 'prep_rule.py').write_text(REUSE_RULE)
+    (old / 'Snakefile').write_text(REUSE_OLD)
+    (new / 'Snakefile').write_text(REUSE_NEW.replace('OLD', repr(str(old))))
+    snakemake = lambda cwd, *args: subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args],
+                                                  capture_output=True, text=True, cwd=cwd)
+    p = snakemake(old)
+    assert p.returncode == 0, p.stdout + p.stderr
+    before = {f: f.stat().st_mtime_ns for f in old.rglob('*') if f.is_file()}
+
+    # 01 and 02 are reused, 03 runs here
+    p = snakemake(new)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs_run(p) == ['everything', 'fod', 'fod', 'fod', 'prep']
+    assert (f"Note: job sub-03_prep is not reused from {old}, because it has not completed there; "
+            f"it runs here") in p.stderr
+    assert (new / 'results/sub-01/fod/fod.txt').read_text() == f'{old}/results/sub-01/prep/dwi.txt: 01 2.0'
+    assert (new / 'results/sub-03/fod/fod.txt').read_text() == 'results/sub-03/prep/dwi.txt: 03 2.0'
+    assert not (new / 'logs/sub-01_prep.log').exists()
+    assert {f: f.stat().st_mtime_ns for f in old.rglob('*') if f.is_file()} == before   # read-only
+
+    # other parameters: not reused
+    p = snakemake(new, '-n', '--config', 'params={"Prep": {"resolution": 1.25}}')
+    assert ("Note: job sub-01_prep is not reused from " + str(old) +
+            ", because its parameters differ: resolution 2.0 there, 1.25 here; it runs here") in p.stderr
+
+    # a job there that runs again makes the jobs here that use it outdated
+    import time
+    time.sleep(1)
+    p = snakemake(old, '--forcerun', 'prep', '--until', 'prep')
+    assert p.returncode == 0, p.stdout + p.stderr
+    p = snakemake(new)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs_run(p) == ['everything', 'fod', 'fod']
+
+    # a job that failed there runs here
+    (old / 'logs/sub-02_prep.log').rename(old / 'logs/sub-02_prep.error')
+    p = snakemake(new, '-n')
+    assert "Note: job sub-02_prep is not reused" in p.stderr and 'because it has not completed there' in p.stderr
+
+
+def test_reuse_from_is_checked(tmp_path):
+    old, new = tmp_path / 'old', tmp_path / 'new'
+    for folder in (old, new):
+        folder.mkdir()
+        (folder / 'prep_rule.py').write_text(REUSE_RULE)
+    (old / 'Snakefile').write_text(REUSE_OLD.replace("prep = Prep()", "prep = Prep()\nprep_fine = Prep(resolution=1.0)")
+                                   .replace("prep.foreach(subject=['01', '02'])",
+                                            "prep.foreach(subject=['01']), prep_fine.foreach(subject=['01'])"))
+    snakemake = lambda cwd, *args: subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args],
+                                                  capture_output=True, text=True, cwd=cwd)
+    p = snakemake(old)
+    assert p.returncode == 0, p.stdout + p.stderr
+    snakefile = REUSE_NEW.replace('OLD', repr(str(old)))
+    cases = [
+        (snakefile, f"Prep().reuse_from('{old}'): the pipeline there has several rules of class Prep: prep, "
+                    f"prep_fine; choose one with instance=..."),
+        (snakefile.replace("reuse_from(OLD)".replace('OLD', repr(str(old))),
+                           f"reuse_from({str(old)!r}, logs='journal')"),
+         f"the log folder {old}/journal does not exist"),
+        (f"""
+import snakeplusplus
+from snakeplusplus import target
+from prep_rule import Prep
+snakeplusplus.configure(dict(logs='logs', results='results'))
+Prep.result_template = 'sub-{{subject}}/ses-{{session}}/{{rule}}'
+prep = Prep().reuse_from({str(old)!r}, instance='prep')
+everything = target(prep.foreach(subject=['01']).foreach(session=['1']))
+snakeplusplus.build(locals())
+""", "its Prep jobs have the wildcard(s) subject, this rule has session, subject: their results cannot be matched"),
+    ]
+    for code, message in cases:
+        (new / 'Snakefile').write_text(code)
+        p = snakemake(new, '-n')
+        assert p.returncode != 0, code
+        assert message in p.stdout + p.stderr, (message, (p.stdout + p.stderr)[-800:])
+    # with instance=, the other rule's jobs are reused
+    (new / 'Snakefile').write_text(snakefile.replace(f"reuse_from({str(old)!r})", f"reuse_from({str(old)!r}, instance='prep_fine')")
+                                   .replace("params={\"Prep\"", "x").replace("config.get('params')", "{'Prep': {'resolution': 1.0}}"))
+    p = snakemake(new, '-n')
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert 'sub-01_prep is not reused' not in p.stderr and 'sub-02_prep is not reused' in p.stderr
 
 
 def test_named_targets(tmp_path):

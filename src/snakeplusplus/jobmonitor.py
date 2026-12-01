@@ -339,7 +339,7 @@ def job_identity_json(wildcards, params):
     return params_to_json([dict(wildcards or {}), dict(params or {})])
 
 
-_LOG_FIRST_LINE = re.compile(r'^"(\w+)(?:\((\w+)\)(?:<.*>)?)?" started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d), '
+_LOG_FIRST_LINE = re.compile(r'^"(\w+)(?:\((\w+)\)(?:<(.*)>)?)?" started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d), '
                              r'saving output to$')
 
 
@@ -349,7 +349,7 @@ def read_log_header(log_file):
     `prefix` (the result folder or prefix, as logged: relative to the pipeline's working directory,
     or absolute), `wildcards` and `params` (dicts, or None if the log does not say), or None if the
     file is not a snakeplusplus log. Reads logs of earlier versions too, which logged only the
-    parameters ('and using parameters')."""
+    parameters ('and using parameters'), and the wildcards in the first line only."""
     try:
         with open(log_file, encoding='utf-8', errors='replace') as fp:
             lines = [fp.readline().rstrip('\n') for _ in range(4)]
@@ -358,7 +358,7 @@ def read_log_header(log_file):
     m = _LOG_FIRST_LINE.match(lines[0])
     if not m:
         return None
-    header = dict(rule=m.group(1), cls=m.group(2), started=datetime.strptime(m.group(3), '%Y-%m-%d %H:%M:%S'),
+    header = dict(rule=m.group(1), cls=m.group(2), started=datetime.strptime(m.group(4), '%Y-%m-%d %H:%M:%S'),
                   prefix=from_logged_path(lines[1].rstrip('* ')), wildcards=None, params=None)
     try:
         if lines[2] == 'and using wildcards, parameters':
@@ -369,6 +369,13 @@ def read_log_header(log_file):
             header['params'] = {}
     except (ValueError, TypeError):
         pass
+    if header['wildcards'] is None and m.group(3) is not None:
+        # an earlier version: the wildcards only in the first line, as k=v,k=v
+        pairs = [p.split('=') for p in m.group(3).split(',')]
+        if all(len(p) == 2 for p in pairs):
+            header['wildcards'] = dict(pairs)
+    elif header['wildcards'] is None and m.group(2) is not None:
+        header['wildcards'] = {}
     return header
 
 
@@ -576,8 +583,11 @@ class JobResult():
     with the same attribute access: `input.tracking.tracts`.
     """
     def __init__(self, log_file, prefix=None, create=False, output_patterns=None, output_names=None,
-                 value_outputs=None, file_outputs=None):
+                 value_outputs=None, file_outputs=None, base=None):
         self._log_file = log_file
+        # the working directory of the pipeline that wrote the log, if it is another pipeline's:
+        # the paths in a log are relative to it
+        self._base = base
         self._output_names = output_names  # the outputs a rule declares (OutputModel), if known
         # Which outputs are values and which are files is decided by the OutputModel's annotations,
         # never by the Python type of a value: a list[str] is a value, not the parts of a path.
@@ -611,6 +621,8 @@ class JobResult():
             with open(log_file, 'rt') as fp:
                 fp.readline()
                 self._prefix = from_logged_path(fp.readline().rstrip('* \n'))
+            if base and not op.isabs(self._prefix):
+                self._prefix = op.join(base, self._prefix)
             
             mapping = self._load_mapping_from_log()
             if mapping:
@@ -824,7 +836,9 @@ class JobResult():
             # an existing file elsewhere, e.g. recorded with LoopOutput.add(): in full, or
             # ./<path> from the working directory, as written in a log
             first = str(args[0])
-            return op.join(first if op.isabs(first) else op.normpath(first), *map(str, args[1:]))
+            if not op.isabs(first):
+                first = op.normpath(op.join(self._base, first) if self._base else first)
+            return op.join(first, *map(str, args[1:]))
         if args:
             # Note: str(args[0]) handles if the first arg is already a path string
             result_file = op.join(self._prefix + str(args[0]), *map(str, args[1:]))

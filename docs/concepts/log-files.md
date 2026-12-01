@@ -77,7 +77,8 @@ Output mapping
   result folder, and on line 4 its wildcards and parameters as JSON, `[{wildcards}, {parameters}]`
   (Snakemake keeps its own record of the parameters, to rerun the job when they change; see
   [When jobs rerun](reruns.md)). The header is the same for every rule, so that other tools and
-  pipelines can read it.
+  pipelines can read it, e.g. to [use its results](../how-to/reuse-other-pipeline.md) in another
+  pipeline.
 - **The body**: what `run()` did. `job.run()` and `job.shell()` write each command, its output,
   and a line with its duration, exit code and peak memory; `job.log()` adds your own lines.
   Messages get the time since the job started; the output of commands is written as it is.

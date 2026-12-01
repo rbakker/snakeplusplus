@@ -122,13 +122,16 @@ def target_jobs(builder, target):
     try:
         while todo:
             rule, wc = todo.pop()
-            log = rule.log_path(wc)
+            log = rule._source_log(wc)  # a reused job: its log in the other pipeline
             if log in jobs:
                 continue
             jobs[log] = (rule, wc)
             ups = []
+            if rule._reused(wc):
+                upstream[log] = []  # the jobs it depends on are the other pipeline's
+                continue
             for up_rule, up_wc in builder._upstream_jobs(rule, wc):
-                ups.append(up_rule.log_path(up_wc))
+                ups.append(up_rule._source_log(up_wc))
                 todo.append((up_rule, up_wc))
             upstream[log] = list(dict.fromkeys(ups))
     finally:

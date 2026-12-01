@@ -28,5 +28,6 @@ one. The example uses a checksum of the input: when `model_checked` gets a hand-
 instead of the output of `smooth`, it computes a new model. Settings that change the result
 belong in the name too. Delete the cache folder to start over.
 
-To use results from another pipeline as inputs, without copying them, see `JobLoop.from_pattern()`
-in the [Reference](../reference.md).
+To take a rule's results from another pipeline that has the same rule, see
+[Use results of another pipeline](reuse-other-pipeline.md). For other files of another pipeline,
+without copying them, see `JobLoop.from_pattern()` in the [Reference](../reference.md).
