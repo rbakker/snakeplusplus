@@ -49,8 +49,9 @@ snakemake           # Hello, world!
   folder on the path, and imports a helper next to it as `from volume_tools import Volume`.
 - **Files of a run and files of the pipeline are kept apart.** The config, `results/`, `logs/`
   and `.snakemake/` are in the working directory: where `snakemake` is started, or `--directory`.
-  The pipeline's own files are found through pathvars that the Snakefile points to the pipeline
-  folder: `resources` and `scripts`. So the same pipeline also runs from another folder, see
+  The pipeline's own files are found from the pipeline folder: rule modules and helpers by
+  importing them, resources through the `resources` pathvar, which the Snakefile points to the
+  pipeline's `resources/`. So the same pipeline also runs from another folder, see
   [below](#running-an-installed-pipeline). Snakemake's default pathvars give `results/` and
   `logs/`, from which `configure(workflow.pathvars, ...)` takes the log and result folders.
 - **There is no `report/` folder**: Snakemake's reports mark output files with `report()`, but

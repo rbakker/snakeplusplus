@@ -12,8 +12,7 @@ from snakeplusplus import target
 configfile: 'config/config.yaml'
 
 pathvars:
-    resources=str(Path(workflow.basedir).parent / 'resources'),
-    scripts=str(Path(workflow.basedir) / 'scripts')
+    resources=str(Path(workflow.basedir).parent / 'resources')
 
 # logs/ and results/ come from Snakemake's pathvars; add umask=0o002 to share the pipeline
 snakeplusplus.configure(workflow.pathvars, config.get('params'), options=config.get('snakeplusplus'))

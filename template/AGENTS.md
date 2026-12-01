@@ -26,10 +26,15 @@ Two kinds of paths; keep them apart, so that the pipeline also runs when install
 - **Files of a run** (`config/`, `results/`, `logs/`, `.snakemake/`, and paths in the config such as
   the sample sheet) are relative to the working directory: where snakemake is started, or
   `--directory`. Never write into the pipeline folder.
-- **Files of the pipeline** are found through Snakemake's pathvars, which the Snakefile points to
-  the pipeline folder: `workflow.pathvars.get('resources')` and `workflow.pathvars.get('scripts')`.
-  Never use a path like `'workflow/scripts/fit.py'` or `'resources/atlas.nii.gz'`: it only works
-  when snakemake runs in the pipeline folder. Conda environment files are relative to `workflow/`.
+- **Files of the pipeline** are found from the pipeline folder, never from the working directory:
+  a path like `'workflow/scripts/fit.py'` or `'resources/atlas.nii.gz'` only works when snakemake
+  runs in the pipeline folder.
+  - Resources: the Snakefile passes them to rules as inputs, e.g.
+    `set_input(atlas=str(RESOURCES / 'atlas.nii.gz'))`. `RESOURCES` comes from the `resources`
+    pathvar, which the Snakefile points to the pipeline's `resources/`, and a config can move.
+  - A script that a job runs as a command: locate it from the rule module, e.g.
+    `SCRIPTS = Path(__file__).parents[1] / 'scripts'` and `job.run([sys.executable, SCRIPTS / 'fit.py', ...])`.
+  - Conda environment files are relative to `workflow/`.
 
 Prefer importing a helper and calling it in `run()` to running a Python script as a command.
 Imports need no changes to `sys.path`: Snakemake puts `workflow/` first on Python's path, so the
