@@ -18,7 +18,7 @@ my-pipeline/
 │   ├── rules/              # rule classes, as a Python package
 │   │   ├── __init__.py
 │   │   └── hello.py
-│   ├── scripts/            # scripts that jobs run, and helper modules
+│   ├── scripts/            # helper modules, and scripts that jobs run
 │   │   ├── __init__.py
 │   │   └── greet.py
 │   ├── envs/tool.yaml      # conda environments
@@ -44,20 +44,48 @@ snakemake           # Hello, world!
   makes `rules` a regular Python package, so that no installed package of the same name can take
   its place; the same goes for `scripts`.
 - **Imports need no `sys.path` changes**: Snakemake puts `workflow/` first on Python's path, so
-  the Snakefile and the rule modules import a helper as `from scripts.volume_tools import Volume`.
-  A script that a job runs has its own folder on the path, and imports it as
-  `from volume_tools import Volume`.
-- **The Snakefile sets `workdir:`** to the pipeline folder, so all paths in the code are relative
-  to it, wherever `snakemake` is started: `config/config.yaml`, `workflow/scripts/greet.py`.
-- **No `pathvars:` block is needed**: Snakemake's default pathvars already give `results/`,
-  `resources/` and `logs/` in the pipeline folder, and `configure(workflow.pathvars, ...)` takes
-  the log and result folders from them. Add a `pathvars:` block only to put one of them
-  elsewhere, e.g. the results on a scratch disk.
+  the Snakefile, the rule modules and the helpers import each other as
+  `from scripts.volume_tools import Volume`. A script that a job runs as a command has its own
+  folder on the path, and imports a helper next to it as `from volume_tools import Volume`.
+- **Files of a run and files of the pipeline are kept apart.** The config, `results/`, `logs/`
+  and `.snakemake/` are in the working directory: where `snakemake` is started, or `--directory`.
+  The pipeline's own files are found through pathvars that the Snakefile points to the pipeline
+  folder: `resources` and `scripts`. So the same pipeline also runs from another folder, see
+  [below](#running-an-installed-pipeline). Snakemake's default pathvars give `results/` and
+  `logs/`, from which `configure(workflow.pathvars, ...)` takes the log and result folders.
 - **There is no `report/` folder**: Snakemake's reports mark output files with `report()`, but
   in snakeplusplus Snakemake only sees the stamp files. The log files and `snakeplusplus-diagram`
   take that role; a report of the results is a rule like any other, writing into `results/`.
 - **There is no `notebooks/` folder**: Snakemake's `notebook:` directive has no counterpart in
   snakeplusplus.
+
+## Running an installed pipeline
+
+A pipeline can be installed once, e.g. read-only on a shared cluster, and run by everyone in a
+folder of their own. Copy its config there, adapt it, and point Snakemake to the Snakefile:
+
+```bash
+mkdir -p ~/study/config && cd ~/study
+cp /pipelines/tractography/config/{config.yaml,samples.json} config/
+snakemake -s /pipelines/tractography/workflow/Snakefile -n
+```
+
+The results, logs and `.snakemake/` of this run are in `~/study`; the pipeline's profile, rules,
+scripts and resources come from `/pipelines/tractography`. A config can move the resources
+elsewhere with `pathvars: {resources: /data/atlases}`.
+
+Where a run keeps its files is decided by the working directory, so snakeplusplus checks it before
+anything is written:
+
+| situation | what happens |
+|---|---|
+| a config file outside the working directory (or its `config/` folder) | an error: run snakemake in the config's folder, or add `--directory` |
+| no config file, and snakemake not started in the pipeline's own folder | an error: add `--directory <folder>` for the results and logs |
+| a working directory that cannot be written, e.g. the installed pipeline itself | an error: run snakemake in a folder of your own |
+
+A pipeline whose Snakefile has `configfile: 'config/config.yaml'`, like the template, needs that
+file in the working directory; Snakemake stops if it is missing. Small pipelines without a
+`configfile:` line run without a config, e.g. with `--config subject=01`.
 
 ## With an AI agent
 

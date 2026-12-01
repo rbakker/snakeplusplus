@@ -13,6 +13,9 @@ snakemake                 # run it
 snakeplusplus-diagram     # a diagram of the pipeline, in Snakefile-diagram.html
 ```
 
+To run it in another folder, e.g. when the pipeline is installed read-only, copy `config/` there,
+adapt it, and run `snakemake -s <this folder>/workflow/Snakefile` in that folder.
+
 Settings for a run are in `config/config.yaml`, and the samples in `config/samples.json`.
 Results go to `results/`, and one log file per job to `logs/`: its extension shows whether the
 job succeeded (`.log`) or failed (`.error`).

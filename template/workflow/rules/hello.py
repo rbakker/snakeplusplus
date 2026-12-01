@@ -3,10 +3,11 @@
 Rule classes live in Python modules like this one, imported by the Snakefile. Here, Snakemake's
 keywords (report, use, rule, ...) are ordinary names, unlike in the Snakefile itself.
 """
-import sys
 from pathlib import Path
 
 from snakeplusplus import SnakeRule, Field
+
+from scripts.greet import greet
 
 
 class Greet(SnakeRule):
@@ -22,4 +23,4 @@ class Greet(SnakeRule):
 
     def run(self, job, input, output, params, wildcards):
         job.log(f'Greeting {wildcards.name}')
-        job.run([sys.executable, 'workflow/scripts/greet.py', params.greeting, wildcards.name, output.greeting])
+        greet(params.greeting, wildcards.name, output.greeting)

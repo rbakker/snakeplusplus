@@ -12,7 +12,7 @@ below, and the documentation, instead of writing plain Snakemake rules. When in 
 |---|---|
 | `workflow/Snakefile` | the pipeline: rule instances, their connections, the targets |
 | `workflow/rules/*.py` | rule classes, one module per topic, in the package `rules` (keep its `__init__.py`) |
-| `workflow/scripts/` | scripts that jobs run with `job.run()`, and helper modules, in the package `scripts` (keep its `__init__.py`) |
+| `workflow/scripts/` | helper modules, and scripts that jobs run with `job.run()`, in the package `scripts` (keep its `__init__.py`) |
 | `workflow/envs/*.yaml` | conda environments, for `conda_env = 'envs/<name>.yaml'` |
 | `workflow/profiles/default/config.yaml` | default command line options for `snakemake` |
 | `config/config.yaml` | settings for a run, including `params:` per rule class |
@@ -20,13 +20,22 @@ below, and the documentation, instead of writing plain Snakemake rules. When in 
 | `resources/` | reference data the pipeline uses but does not make (`RESOURCES` in the Snakefile) |
 | `results/`, `logs/` | made by the pipeline: never edit them by hand |
 
-Paths in the code are relative to the pipeline folder (the Snakefile sets `workdir:`), e.g.
-`'workflow/scripts/greet.py'`. Conda environment files are relative to `workflow/`.
+Two kinds of paths; keep them apart, so that the pipeline also runs when installed read-only, as
+`snakemake -s <pipeline>/workflow/Snakefile` in a folder of the user's own:
 
-Imports need no changes to `sys.path`: Snakemake puts `workflow/` first on Python's path. In the
-Snakefile, in rule modules and in `run()`, import helpers as `from scripts.volume_tools import
-Volume`. A script that a job runs, e.g. `workflow/scripts/fit.py`, has its own folder on the path,
-so it imports the same helper as `from volume_tools import Volume`.
+- **Files of a run** (`config/`, `results/`, `logs/`, `.snakemake/`, and paths in the config such as
+  the sample sheet) are relative to the working directory: where snakemake is started, or
+  `--directory`. Never write into the pipeline folder.
+- **Files of the pipeline** are found through Snakemake's pathvars, which the Snakefile points to
+  the pipeline folder: `workflow.pathvars.get('resources')` and `workflow.pathvars.get('scripts')`.
+  Never use a path like `'workflow/scripts/fit.py'` or `'resources/atlas.nii.gz'`: it only works
+  when snakemake runs in the pipeline folder. Conda environment files are relative to `workflow/`.
+
+Prefer importing a helper and calling it in `run()` to running a Python script as a command.
+Imports need no changes to `sys.path`: Snakemake puts `workflow/` first on Python's path, so the
+Snakefile, rule modules and helpers import each other as `from scripts.volume_tools import Volume`.
+A script that a job runs as a command has its own folder on the path, so it imports a helper next
+to it as `from volume_tools import Volume`.
 
 ## Starting from this template
 

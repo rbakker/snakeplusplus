@@ -2338,6 +2338,47 @@ def _check_undefined_names(rules, linemaps=None):
                         '\n(if this is a false alarm, use snakeplusplus.configure(..., check_names=False))')
 
 
+def _pipeline_folder(workflow):
+    """The folder of the pipeline: the Snakefile's folder, or the one above it if that is `workflow/`."""
+    basedir = pathlib.Path(str(workflow.basedir))
+    return basedir.parent if basedir.name == 'workflow' else basedir
+
+
+def _check_working_directory(workflow, pathvars):
+    """Where a run keeps its results, logs and .snakemake: the working directory, which is where
+    snakemake is started, or --directory. Checked so that a run started in the wrong folder stops
+    before it writes anything:
+
+    - a config file must be in the working directory or in its config/ folder;
+    - without a config file, the working directory must be given with --directory, unless
+      snakemake runs in the pipeline's own folder;
+    - the working directory must be writable, e.g. not a pipeline installed read-only.
+    """
+    cwd = pathlib.Path.cwd()
+    same = lambda a, b: op.realpath(a) == op.realpath(b)
+    configfiles = [pathlib.Path(op.abspath(f)) for f in getattr(workflow, 'configfiles', None) or []]
+    for configfile in configfiles:
+        if not (same(configfile.parent, cwd) or same(configfile.parent, cwd / 'config')):
+            folder = configfile.parent.parent if configfile.parent.name == 'config' else configfile.parent
+            raise RuntimeError(
+                f"The config file {configfile} is not in the working directory {cwd} (or its config/ "
+                f"folder), where this run would keep its results, logs and .snakemake. Run snakemake in "
+                f"{folder}, or add --directory {folder}.")
+    if not configfiles and not getattr(workflow, 'overwrite_workdir', None) \
+            and not same(cwd, _pipeline_folder(workflow)):
+        where = lambda name: (pathvars.get(name) if op.isabs(pathvars.get(name))
+                              else f"<folder>/{pathvars.get(name)}")
+        raise RuntimeError(
+            f"No config file specified. To run the pipeline outside its own folder, add --directory "
+            f"<folder>. Results and logs will appear in {where('results')} and {where('logs')}.")
+    if not os.access(cwd, os.W_OK | os.X_OK):
+        snakefile = getattr(workflow, 'main_snakefile', None) or op.join(str(workflow.basedir), 'Snakefile')
+        raise PermissionError(
+            f"The working directory {cwd} is not writable, so this run cannot keep its results, logs "
+            f"and .snakemake there. Run snakemake in a folder of your own, with the config file "
+            f"in it, e.g. `snakemake -s {snakefile}`, or add --directory <folder>.")
+
+
 class PipelineBuilder:
     def __init__(self,pathvars,config_params,env={},retry_failed=True,check_names=True):
         self.pathvars = pathvars
@@ -2786,6 +2827,10 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
                          f"for the log files and the folder under which jobs get their result folders, "
                          f"e.g. configure(dict(logs='logs', results='results')) or, with a pathvars: "
                          f"section in the Snakefile, configure(workflow.pathvars)")
+    # before the Snakefile reads anything relative to the working directory, e.g. a sample sheet
+    workflow = sys._getframe(1).f_globals.get('workflow')  # configure() is called in the Snakefile
+    if workflow is not None and getattr(workflow, 'is_main_process', True) and not _read_only:
+        _check_working_directory(workflow, pathvars)
     options = dict(options or {})
     unknown = sorted(set(options) - set(_OPTIONS))
     if unknown:

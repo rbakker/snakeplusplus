@@ -1,7 +1,10 @@
-"""An example script, run by the rule Greet: python greet.py GREETING NAME OUTPUT_FILE"""
-import sys
+"""An example helper, used by the rule Greet: replace it with the pipeline's own helpers.
 
-greeting, name, output_file = sys.argv[1:]
-with open(output_file, 'w') as f:
-    f.write(f'{greeting}, {name}!\n')
-print(f'Wrote {output_file}')
+Rule modules import it as `from scripts.greet import greet`; so do other modules in this folder.
+"""
+
+
+def greet(greeting, name, output_file):
+    """Write a greeting to output_file."""
+    with open(output_file, 'w') as f:
+        f.write(f'{greeting}, {name}!\n')

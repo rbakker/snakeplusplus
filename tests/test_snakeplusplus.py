@@ -2433,11 +2433,89 @@ def test_pipeline_template(tmp_path):
                 'my-pipeline/config/samples.json', 'my-pipeline/results/', 'my-pipeline/logs/'} <= set(names)
         z.extractall(tmp_path)
     folder = tmp_path / 'my-pipeline'
-    p = subprocess.run([sys.executable, '-m', 'snakemake', '-s', str(folder / 'workflow/Snakefile')],
-                       capture_output=True, text=True, cwd=tmp_path)   # started outside the pipeline folder
+    snakemake = lambda cwd, *args: subprocess.run([sys.executable, '-m', 'snakemake', *args],
+                                                  capture_output=True, text=True, cwd=cwd)
+    p = snakemake(folder)   # in the pipeline folder
     assert p.returncode == 0, p.stdout + p.stderr
     assert (folder / 'results/sample-world/greet/greeting.txt').read_text() == 'Hello, world!\n'
     assert (folder / 'logs/sample-snakemake_greet.log').exists()
+    # in a folder of one's own, with a copy of the config: the run's files are there
+    study = tmp_path / 'study'
+    shutil.copytree(folder / 'config', study / 'config')
+    config = study / 'config/config.yaml'
+    config.write_text(config.read_text().replace('greeting: Hello', 'greeting: Hoi'))
+    p = snakemake(study, '-s', str(folder / 'workflow/Snakefile'))
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (study / 'results/sample-world/greet/greeting.txt').read_text() == 'Hoi, world!\n'
+    assert (study / 'logs/sample-snakemake_greet.log').exists() and (study / '.snakemake').is_dir()
+    # elsewhere, without a config: Snakemake's own error, nothing written
+    p = snakemake(tmp_path, '-s', str(folder / 'workflow/Snakefile'), '-n')
+    assert p.returncode != 0 and 'Workflow defines configfile config/config.yaml but it is not present' in p.stdout + p.stderr
+    assert not (tmp_path / '.snakemake').exists()
+
+
+NO_CONFIG_SNAKEFILE = """
+from pathlib import Path
+import snakeplusplus
+from snakeplusplus import SnakeRule, Field
+snakeplusplus.configure(dict(logs='logs', results=RESULTS))
+
+class Hello(SnakeRule):
+    class OutputModel:
+        out: Path = Field('hello.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.out.write_text(config.get('word', 'hello'))
+
+hello = Hello()
+snakeplusplus.build(locals())
+"""
+
+
+def test_working_directory_is_checked(tmp_path):
+    pipe, study, elsewhere = tmp_path / 'pipe', tmp_path / 'study', tmp_path / 'elsewhere'
+    for folder in (pipe, study, elsewhere):
+        folder.mkdir()
+    (pipe / 'Snakefile').write_text(NO_CONFIG_SNAKEFILE.replace('RESULTS', "'results'"))
+    snakemake = lambda cwd, *args: subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '-s', str(pipe / 'Snakefile'),
+                                                   *args], capture_output=True, text=True, cwd=cwd)
+    # no config file: in the pipeline's own folder, or with --directory
+    p = snakemake(pipe, '--config', 'word=hoi')
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (pipe / 'results/hello/hello.txt').read_text() == 'hoi'
+    p = snakemake(elsewhere, '--directory', str(study))
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (study / 'results/hello/hello.txt').exists()
+    p = snakemake(elsewhere, '-n')
+    assert p.returncode != 0
+    assert ("No config file specified. To run the pipeline outside its own folder, add --directory <folder>. "
+            "Results and logs will appear in <folder>/results and <folder>/logs.") in p.stdout + p.stderr
+    assert not (elsewhere / '.snakemake').exists()
+    # an absolute results folder is shown as it is
+    (pipe / 'Snakefile').write_text(NO_CONFIG_SNAKEFILE.replace('RESULTS', f"'{tmp_path}/scratch'"))
+    p = snakemake(elsewhere, '-n')
+    assert f"Results and logs will appear in {tmp_path}/scratch and <folder>/logs." in p.stdout + p.stderr
+    (pipe / 'Snakefile').write_text(NO_CONFIG_SNAKEFILE.replace('RESULTS', "'results'"))
+    # a config file: in the working directory or its config/ folder
+    (study / 'config').mkdir()
+    for config in (study / 'run.yaml', study / 'config/config.yaml'):
+        config.write_text('word: hallo\n')
+        p = snakemake(study, '--configfile', str(config), '-n')
+        assert p.returncode == 0, p.stdout + p.stderr
+    p = snakemake(elsewhere, '--configfile', str(study / 'config/config.yaml'), '-n')
+    assert p.returncode != 0
+    assert (f"The config file {study}/config/config.yaml is not in the working directory {elsewhere} (or its config/ "
+            f"folder), where this run would keep its results, logs and .snakemake. Run snakemake in {study}, or "
+            f"add --directory {study}.") in p.stdout + p.stderr
+    p = snakemake(elsewhere, '--configfile', str(study / 'config/config.yaml'), '--directory', str(study), '-n')
+    assert p.returncode == 0, p.stdout + p.stderr
+    # a working directory that cannot be written
+    if os.geteuid() != 0:   # root can write anywhere
+        os.chmod(elsewhere, 0o555)
+        try:
+            p = snakemake(elsewhere, '--config', 'word=x', '--directory', str(elsewhere), '-n')
+            assert p.returncode != 0 and f"The working directory {elsewhere} is not writable" in p.stdout + p.stderr
+        finally:
+            os.chmod(elsewhere, 0o755)
 
 
 MEMORY_SNAKEFILE = """
