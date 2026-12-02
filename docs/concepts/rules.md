@@ -220,6 +220,6 @@ not defined, also cover rule classes in modules.
 | Attribute | Meaning |
 |---|---|
 | `threads_budget` | at most this many threads per job: a number, or `'cores'`, `'cores/2'`, `'cores-2'`; the job gets `job.threads` |
-| `conda_env` | a conda environment for the commands that `job.run()` and `job.shell()` start, with Snakemake's `--use-conda` |
+| `conda_env` | a conda environment for the commands that `job.run()` and `job.shell()` start; needs Snakemake's `--use-conda`, best set in the pipeline's profile (checked when the Snakefile is loaded) |
 | `tmpdir_autodelete` | `False` keeps the job's temporary folder, for debugging; also per instance: `denoise.tmpdir_autodelete = False` |
 | `description` | a description for the diagram, if the docstring is not what you want to show |

@@ -117,6 +117,22 @@ Snakemake is started with `--use-conda`: Snakemake creates it, and the commands 
 starts with `job.run()` or `job.shell()` run in it, activated as Snakemake's `shell()` activates
 it. Use it for programs the jobs call, such as a particular version of a tool.
 
+So that nobody has to remember `--use-conda`, put it in the pipeline's profile,
+`workflow/profiles/default/config.yaml`, which Snakemake reads for every run of the pipeline:
+
+```yaml
+use-conda: true
+```
+
+Snakemake itself would silently ignore a `conda_env` without it, and run the commands in the
+current environment; snakeplusplus stops instead, when the Snakefile is loaded:
+
+```
+RuntimeError: Rule(s) tool have a conda_env, but Snakemake runs without conda, so their commands
+would run in the current environment instead. Add `use-conda: true` to the pipeline's profile,
+workflow/profiles/default/config.yaml, or run snakemake with --use-conda.
+```
+
 The Python code of the rule's `run()` itself, and the modules it imports, still run in the
 environment of Snakemake, as a `run:` block does in Snakemake. For a Python library that only the
 environment has, put the code that uses it in a script and run that with `job.run()`:

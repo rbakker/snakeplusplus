@@ -1,6 +1,6 @@
 # Default command line options, used by every snakemake command in this pipeline.
 cores: all
-# use-conda: true                 # for rules with conda_env
+# use-conda: true                 # needed as soon as a rule has a conda_env
 # on a cluster, e.g. with the slurm executor plugin:
 # executor: slurm
 # jobs: 100

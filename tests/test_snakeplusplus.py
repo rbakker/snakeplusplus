@@ -1022,6 +1022,38 @@ snakeplusplus.build(locals())
     assert 'sub-01_prep is not reused' not in p.stderr and 'sub-02_prep is not reused' in p.stderr
 
 
+CONDA_SNAKEFILE = """
+from pathlib import Path
+import snakeplusplus
+from snakeplusplus import SnakeRule, Field, target
+snakeplusplus.configure(dict(logs='logs', results='results'))
+class Tool(SnakeRule):
+    conda_env = 'envs/tool.yaml'
+    class OutputModel:
+        out: Path = Field('out.txt')
+    def run(self, job, input, output, params, wildcards):
+        job.run(['touch', output.out])
+tool = Tool()
+snakeplusplus.build(locals())
+"""
+
+
+def test_conda_env_needs_conda(tmp_path):
+    (tmp_path / 'Snakefile').write_text(CONDA_SNAKEFILE)
+    (tmp_path / 'envs').mkdir()
+    (tmp_path / 'envs/tool.yaml').write_text('dependencies: [python]\n')
+    snakemake = lambda *args: subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '-n', *args],
+                                             capture_output=True, text=True, cwd=tmp_path)
+    p = snakemake()
+    assert p.returncode != 0
+    assert ("Rule(s) tool have a conda_env, but Snakemake runs without conda, so their commands would run "
+            "in the current environment instead. Add `use-conda: true` to the pipeline's profile, "
+            "workflow/profiles/default/config.yaml, or run snakemake with --use-conda.") in p.stdout + p.stderr
+    for args in (['--use-conda'], ['--sdm', 'conda', 'apptainer']):
+        p = snakemake(*args)
+        assert 'have a conda_env, but Snakemake runs without conda' not in p.stdout + p.stderr, args
+
+
 def test_named_targets(tmp_path):
     # targets made in a loop, named with name=; the first target made stays the default
     loop = ("for s in ['a', 'b']:\n"

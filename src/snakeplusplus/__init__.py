@@ -2478,6 +2478,25 @@ def _job_description(rule, wildcards):
     return descr
 
 
+def _check_conda_enabled(rules, workflow):
+    """Without conda enabled, Snakemake ignores a rule's conda environment without a word, and the
+    commands run in whatever environment is active: refuse that."""
+    with_env = [name for name, rule in rules.items() if getattr(rule, 'conda_env', None)]
+    if not with_env:
+        return
+    settings = getattr(workflow, 'deployment_settings', None)
+    methods = getattr(settings, 'deployment_method', None)
+    if methods is None:
+        return  # not known, e.g. an older Snakemake
+    if any(str(getattr(m, 'name', m)).lower() == 'conda' for m in methods):
+        return
+    rules_text = ', '.join(with_env[:5]) + (f' ... ({len(with_env)} rules)' if len(with_env) > 5 else '')
+    raise RuntimeError(
+        f"Rule(s) {rules_text} have a conda_env, but Snakemake runs without conda, so their commands "
+        f"would run in the current environment instead. Add `use-conda: true` to the pipeline's "
+        f"profile, workflow/profiles/default/config.yaml, or run snakemake with --use-conda.")
+
+
 def _pipeline_folder(workflow):
     """The folder of the pipeline: the Snakefile's folder, or the one above it if that is `workflow/`."""
     basedir = pathlib.Path(str(workflow.basedir))
@@ -2865,6 +2884,8 @@ class PipelineBuilder:
 
         if self.check_names and self.is_main_process:
             _check_undefined_names(self.rules.values(), self.linemaps)
+        if self.is_main_process and not _read_only and workflow is not None:
+            _check_conda_enabled(self.rules, workflow)
 
         if self.is_main_process and not _read_only:
             self._check_writable_folders()

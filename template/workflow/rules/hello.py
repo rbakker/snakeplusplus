@@ -13,7 +13,8 @@ from scripts.greet import greet
 class Greet(SnakeRule):
     """Write a greeting for one sample."""
     result_template = 'sample-{name}'
-    # conda_env = 'envs/tool.yaml'   # run the jobs in this conda environment (snakemake --use-conda)
+    # conda_env = 'envs/tool.yaml'   # run the jobs' commands in this conda environment (needs
+                                     # use-conda: true in workflow/profiles/default/config.yaml)
 
     class ParamModel:
         greeting: str = Field('Hi', description='the word to greet with')
