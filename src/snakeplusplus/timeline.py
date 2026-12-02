@@ -264,6 +264,37 @@ def _segments(runs, min_gap):
     return periods
 
 
+def _wildcard_pairs(text):
+    """'subject=A,tract=AF' -> [('subject', 'A'), ('tract', 'AF')]."""
+    pairs = []
+    for part in (text or '').split(','):
+        k, sep, v = part.partition('=')
+        if sep:
+            pairs.append((k.strip(), v.strip()))
+        elif pairs:                       # a comma inside a value
+            pairs[-1] = (pairs[-1][0], pairs[-1][1] + ',' + part)
+    return pairs
+
+
+def _short_labels(jobs):
+    """Per job a short label: the rule and the values of only those wildcards that differ between
+    the jobs shown (e.g. 'tckgen  HCP101107 · AF'); and the wildcards that have one value in all
+    jobs that have them, as 'key=value' text, said once above the timeline."""
+    pairs = {id(j): _wildcard_pairs(j['wildcards']) for j in jobs}
+    values = {}
+    for ps in pairs.values():
+        for k, v in ps:
+            values.setdefault(k, set()).add(v)
+    shared = [k for k in values if len(values[k]) == 1]      # one value among all the jobs that have it
+    labels = {}
+    for j in jobs:
+        ps = pairs[id(j)]
+        varying = [v for k, v in ps if k not in shared]
+        labels[id(j)] = j['rule'] + ('  ' + ' · '.join(varying) if varying else '')
+    common = ', '.join(f'{k}={next(iter(values[k]))}' for k in shared)
+    return labels, common
+
+
 def render(runs, totals, critical, not_run, title, output_path, refresh=None):
     """The timeline as an HTML page; links to the log files are relative to `output_path`. With
     `refresh`, the page reloads itself every so many seconds."""
@@ -276,7 +307,14 @@ def render(runs, totals, critical, not_run, title, output_path, refresh=None):
     active = sum((j['duration'] for j in jobs), 0)
     periods = _segments(jobs, min_gap=max(600, 0.05 * active)) if jobs else []
     busy = sum((e - s).total_seconds() for s, e in periods) or 1
-    WIDTH, GAP, LABEL, ROW = 900, 40, 330, 18
+    WIDTH, GAP, ROW = 900, 40, 18
+    # the labels: only the wildcards that differ between jobs; the label column as wide as they
+    # need (12 px sans-serif: about 6.6 px a character), within limits, longer ones cut with '…'
+    labels, common = _short_labels(jobs + queued)
+    MAX_CHARS = 64
+    cut = lambda t: t if len(t) <= MAX_CHARS else t[:MAX_CHARS - 1] + '…'
+    longest = max((len(cut(t)) for t in labels.values()), default=10)
+    LABEL = int(min(max(longest * 6.6 + 24, 140), MAX_CHARS * 6.6 + 24))
     scale = (WIDTH - GAP * max(len(periods) - 1, 0)) / busy
 
     def x(t):
@@ -303,28 +341,41 @@ def render(runs, totals, critical, not_run, title, output_path, refresh=None):
         span = (e - s).total_seconds()
         step = next((st for st in (60, 300, 900, 1800, 3600, 7200, 21600) if span / st <= 8), 43200)
         t = s.replace(second=0, microsecond=0) + timedelta(seconds=step - (s.minute * 60 + s.second) % step)
+        last = x0
         while t < e:
-            if x(t) - x0 > 50:
+            if x(t) - x0 > 50 and x(t) - last > 40:        # labels apart, also in a short period
+                last = x(t)
                 axis.append(f'<line x1="{x(t):.1f}" y1="34" x2="{x(t):.1f}" y2="{height}" class="grid"/>'
                             f'<text x="{x(t):.1f}" y="30" class="tick" text-anchor="middle">{t:%H:%M}</text>')
             t += timedelta(seconds=step)
+
+    total_width = LABEL + WIDTH + 160
+
+    def band(n, y):
+        """The row's background, across the whole width: every other row shaded, and the row under
+        the mouse highlighted (CSS), so that a bar is easy to match to its name."""
+        return f'<rect x="0" y="{y}" width="{total_width}" height="{ROW}" class="band b{n % 2}"/>'
 
     for n, j in enumerate(jobs):
         y = 40 + n * ROW
         x0, x1 = x(j['started']), x(j['ended'])
         href = _esc(op.relpath(j['path'], folder))
-        label = j['rule'] + (f" ({j['wildcards']})" if j['wildcards'] else '')
+        full = j['rule'] + (f" ({j['wildcards']})" if j['wildcards'] else '')
+        label = cut(labels[id(j)])
         state = {'log': 'succeeded', 'error': 'failed', 'stale': 'interrupted'}.get(j['state'], j['state'])
         if j['state'] == 'running':
             state = 'running, since'
-        tip = [f"{label}: {state}", f"started {j['started']:%Y-%m-%d %H:%M:%S}, {_fmt_duration(j['duration'])}"]
+        tip = [f"{full}: {state}", f"started {j['started']:%Y-%m-%d %H:%M:%S}, {_fmt_duration(j['duration'])}"]
         if j['peak_commands']:
             tip.append(f"peak memory {_fmt_memory(j['peak_commands'])}")
         if j['error']:
             tip.append(j['error'])
         mark = ' critical' if j['log'] in critical else ''
-        parts = [f'<a href="{href}"><text x="{LABEL - 8}" y="{y + 12}" class="label" text-anchor="end">'
-                 f'{_esc(label)}</text></a>',
+        parts = [band(n, y),
+                 f'<a href="{href}"><text x="{LABEL - 8}" y="{y + 12}" class="label" text-anchor="end">'
+                 f'<title>{_esc(full)}</title>{_esc(label)}</text></a>',
+                 f'<line x1="{LABEL - 4}" y1="{y + ROW / 2}" x2="{x0 - 2:.1f}" y2="{y + ROW / 2}" class="leader"/>'
+                 if x0 - LABEL > 12 else '',
                  f'<rect x="{x0:.1f}" y="{y + 2}" width="{max(x1 - x0, 2):.1f}" height="{ROW - 4}" '
                  f'fill="{colors.get(j["state"], "#888")}" class="job{mark}"><title>{_esc(chr(10).join(tip))}</title></rect>']
         for k, c in enumerate(j['commands']):
@@ -341,18 +392,20 @@ def render(runs, totals, critical, not_run, title, output_path, refresh=None):
         if j['state'] == 'running':
             text = 'running ' + text
         parts.append(f'<text x="{x1 + 4:.1f}" y="{y + 12}" class="info">{_esc(text)}</text>')
-        rows.append(''.join(parts))
+        rows.append('<g class="row">' + ''.join(parts) + '</g>')
     # queued jobs: waiting for their turn, after the others
     xq = x(totals['now']) if periods else LABEL
     for n, j in enumerate(queued, len(jobs)):
         y = 40 + n * ROW
-        label = j['rule'] + (f" ({j['wildcards']})" if j['wildcards'] else '')
-        rows.append(f'<text x="{LABEL - 8}" y="{y + 12}" class="label queued" text-anchor="end">{_esc(label)}</text>'
-                    f'<text x="{xq + 4:.1f}" y="{y + 12}" class="info">queued</text>')
+        full = j['rule'] + (f" ({j['wildcards']})" if j['wildcards'] else '')
+        rows.append(f'<g class="row">{band(n, y)}'
+                    f'<text x="{LABEL - 8}" y="{y + 12}" class="label queued" text-anchor="end">'
+                    f'<title>{_esc(full)}</title>{_esc(cut(labels[id(j)]))}</text>'
+                    f'<text x="{xq + 4:.1f}" y="{y + 12}" class="info">queued</text></g>')
 
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {LABEL + WIDTH + 160} {height + 10}" '
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_width} {height + 10}" '
            f'width="100%" style="min-width: 1000px">'
-           + ''.join(axis) + ''.join(rows) + '</svg>')
+           + ''.join(rows) + ''.join(axis) + '</svg>')
 
     # per rule: number of jobs, and the median and maximum of duration and memory
     by_rule = {}
@@ -414,6 +467,12 @@ a .label:hover {{ fill: #0645ad; text-decoration: underline; }}
 .cmd.c1 {{ fill: rgba(0,0,0,0.15); }}
 .updated {{ color: #666; }}
 .label.queued {{ fill: #999; }}
+.band {{ fill: transparent; }}
+.band.b1 {{ fill: #f5f7fa; }}
+.row:hover .band {{ fill: #e2ecf9; }}
+.row:hover .label {{ fill: #0645ad; }}
+.leader {{ stroke: #c8d3e0; stroke-dasharray: 1 3; }}
+.grid, .gapline {{ pointer-events: none; mix-blend-mode: multiply; }}
 .legend span {{ display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 14px; vertical-align: middle; }}
 </style>
 </head>
@@ -431,7 +490,8 @@ a .label:hover {{ fill: #0645ad; text-decoration: underline; }}
 <p>{_esc(' '.join(missing))}</p>
 <p class="legend"><span style="background:#4c8bd6"></span>succeeded<span style="background:#d64c4c"></span>failed
 <span style="background:#b0a040"></span>interrupted<span style="background:#60b060"></span>running<span style="border:1.5px solid #000"></span>on the critical path.
-Bars show the commands of a job; hover over them for details, click a job's name for its log file.</p>
+The lighter and darker segments inside a bar are the job's commands, one after the other; hover over them for details, click a job's name for its log file.</p>
+{f'<p>The same in all jobs: {_esc(common)}; the names show the other wildcards only (hover for the full name).</p>' if common else ''}
 <div class="timeline">{svg}</div>
 <h2>Per rule</h2>
 <table>
