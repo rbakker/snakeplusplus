@@ -76,6 +76,55 @@ A job of `slant` with `prep=legacy` takes its input from `t1_resample`; Snakemak
 rule that a job uses. Since `prep` is listed under `variants:`, even without parameters, a
 missing case is an error when the Snakefile is loaded; see [Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch).
 
+## Variants based on another variant
+
+A variant can be another variant with some parameters changed, e.g. the legacy preprocessing
+chain `Denoise → Eddy → Bias` with a stronger `Eddy`. Give it a `base`:
+
+```yaml
+variants:
+  prep:
+    qsiprep: {}
+    legacy: {}
+    legacy-strong: {base: legacy, Eddy: {strength: 5}}
+    legacy-dn: {base: legacy, Denoise: {strength: 3}}
+```
+
+A variant with a base is its base with these parameters on top. A base can have a base of its own,
+e.g. `legacy-both: {base: legacy-dn, Eddy: {strength: 7}}`. Every rule of the chain has `{prep}` in
+its result template, but a variant with a base only gets jobs of its own where it differs:
+
+| rule | jobs per subject |
+|---|---|
+| `Denoise` | `denoise(legacy)`, shared with `legacy-strong`; `denoise(legacy-dn)` |
+| `Eddy`, `Bias`, and the rules after them | one per variant |
+
+A job of a variant with a base is the job of its base, unless the variant changes the parameters
+of that job's class, or of a class of a job it depends on. So `legacy-strong` uses
+`denoise(legacy)`, and `legacy-dn`'s `Eddy` gets the output of `denoise(legacy-dn)`.
+
+In a `switch()`, a variant with a base takes its base's case, so a switch on `prep` only needs
+cases for `qsiprep` and `legacy`. It can still list a case for `legacy-strong`, which then makes
+all jobs after that switch its own.
+
+Two consequences to keep in mind:
+
+- **Shared jobs keep the base's name and folders**, also when the base itself is in no scenario:
+  running only `legacy-strong` runs `denoise(legacy)`, in `results/sub-01/denoise(legacy)/`. The
+  base must therefore be listed under `variants:`, even if no scenario uses it.
+- **A variant with a base may differ only in the parameters it lists**, everywhere: in `run()`, in
+  input functions, and in the code they call. A rule that reads the wildcard itself, e.g.
+  `if wildcards.prep == 'legacy-strong'` in `run()`, or an input function such as
+  `lambda wc: files[wc.prep]`, would give a shared job the base's result. snakeplusplus cannot see
+  that; for a difference in code or inputs, use a `switch()` instead. A parameter given as a
+  function of the wildcards, in a rule whose jobs may be shared, is refused when the Snakefile is
+  loaded.
+
+When the Snakefile is loaded, snakeplusplus checks that the base is a variant of the same
+dimension, that the bases form no cycle, that a variant with a base changes at least one
+parameter, and, as for all variants, that the classes it changes have the dimension in their
+result template; otherwise the change would have no effect.
+
 ## Scenarios
 
 The combinations to run are **scenarios**, a list in the config (see `scenarios:` above). A loop

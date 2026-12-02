@@ -644,9 +644,14 @@ class SnakeRule:
 
 
     def _own_wildcards(self, wildcards):
-        """This rule's wildcards out of a larger set, e.g. those of a downstream job."""
+        """This rule's wildcards out of a larger set, e.g. those of a downstream job. A variant with
+        a base becomes its base where the job is the same as the base's (see configure(variants=...))."""
         wildcards = _as_dict(wildcards)
-        return {k: wildcards[k] for k in self._wildcard_names() if k in wildcards}
+        own = {k: wildcards[k] for k in self._wildcard_names() if k in wildcards}
+        builder = _builder
+        if builder is not None and getattr(builder, '_sharing', False):
+            own = builder._shared_wildcards(self, own)
+        return own
 
 
     def __init__(self, params=None, **kwargs):
@@ -886,7 +891,13 @@ class SnakeRule:
             if impossible:
                 raise TypeError(f"{where}: {name} cannot be {', '.join(map(repr, impossible))}; "
                                 f"its values are: {', '.join(map(repr, possible))}")
-            missing = [v for v in possible if v not in cases]
+            bases = getattr(_builder, 'variant_bases', {}).get(name, {}) if is_wildcard else {}
+
+            def covered(v):  # a variant with a base takes its base's case
+                while v not in cases and v in bases:
+                    v = bases[v]
+                return v in cases
+            missing = [v for v in possible if not covered(v)]
             if missing and not optional:
                 raise TypeError(f"{where}: no case for {name}={', '.join(map(repr, missing))}. Add them, or "
                                 f"annotate {cls}.{key} as optional to get None for them")
@@ -914,6 +925,13 @@ class SnakeRule:
                 pass
         if value in switch_.cases:
             return switch_.cases[value]
+        if switch_._is_wildcard:  # a variant with a base: its base's case
+            bases = getattr(_builder, 'variant_bases', {}).get(switch_.name, {})
+            v = value
+            while v in bases:
+                v = bases[v]
+                if v in switch_.cases:
+                    return switch_.cases[v]
         if switch_._optional:
             return None
         raise JobError(f"{type(self).__name__}: switch({switch_.name!r}, ...) has no case for "
@@ -2553,6 +2571,10 @@ class PipelineBuilder:
         self.syncing = False      # True while _sync_job_states() works out which jobs are outdated
         self.options = dict(_OPTIONS)  # see configure(options=...)
         self.variants = {}  # see configure(variants=...)
+        self.variant_bases = {}  # {dimension: {variant: its base}}
+        self.variant_own = {}    # {dimension: {variant with a base: its own parameters per class}}
+        self._sharing = False    # whether jobs of variants with a base are shared yet (see _shared_wildcards)
+        self._shared_memo, self._classes_memo = {}, {}
         self.checkpoints = None   # Snakemake's `checkpoints`, for loops over a checkpoint's output
         self.checkpoint_cache = {}  # (log file, output, modification time) -> value of a checkpoint output
         self.missing_reported = set()  # (log file, input file) that were reported as missing
@@ -2575,6 +2597,8 @@ class PipelineBuilder:
                 obj._configure(name,self.config_params.get(obj.__class__.__name__,{}),self.variants)
                 passed[name] = obj
         self._check_variants(passed)
+        self._check_shared_variant_params(passed)
+        self._sharing = bool(self.variant_bases)
 
         # parameters for a class that no rule has and that the Snakefile does not know either: most
         # likely a typo, which would go unnoticed. A class that the Snakefile imports but does not
@@ -2611,6 +2635,97 @@ class PipelineBuilder:
                     if cls not in classes:
                         raise ValueError(f"variants.{dim}.{value} sets parameters of {cls}, but no rule of "
                                          f"class {cls} has the wildcard {{{dim}}}: add it to their result_template")
+
+
+    def _check_shared_variant_params(self, rules):
+        """A job that a variant shares with its base must not depend on the variant in a way that
+        snakeplusplus cannot see: a parameter given as a function of the wildcards is refused."""
+        for dim, own in self.variant_own.items():
+            for rule in rules.values():
+                if dim not in rule._wildcard_names():
+                    continue
+                if all(type(rule).__name__ in classes for classes in own.values()):
+                    continue  # every variant with a base changes this rule: never shared
+                for key, value in rule._snake_params.items():
+                    if callable(value) and not getattr(value, '__name__', '').startswith('variants.'):
+                        raise ValueError(
+                            f"Rule {rule.name} ({type(rule).__name__}): parameter {key} is a function of the "
+                            f"wildcards, but its jobs may be shared between variants of {dim} with a base "
+                            f"({', '.join(own)}), which differ only in the parameters they list. Set it per "
+                            f"variant under variants.{dim} instead")
+
+
+    def _shared_wildcards(self, rule, own):
+        """A job's wildcards, with each variant that has a base replaced by its base, as long as the
+        variant changes no class of this job or of the jobs it depends on, and no switch on the way
+        has a case of its own for it: such jobs are the same as the base's, and shared with it."""
+        if not self._sharing:
+            return own
+        dims = [d for d in rule._wildcard_names() if d in self.variant_bases and d in own]
+        if not dims:
+            return own
+        key = (id(rule), tuple(sorted((k, str(v)) for k, v in own.items())))
+        if key in self._shared_memo:
+            return self._shared_memo[key]
+        self._shared_memo[key] = own  # while computing: no recursion through this job
+        result = dict(own)
+        for dim in dims:
+            value = str(result[dim])
+            while value in self.variant_bases[dim]:
+                classes, cases, known = self._job_classes(rule, {**result, dim: value})
+                changed = set(self.variant_own[dim][value])
+                if not known or changed & classes or value in cases.get(dim, set()):
+                    break
+                value = self.variant_bases[dim][value]
+            result[dim] = value
+        self._shared_memo[key] = result
+        return result
+
+
+    def _job_classes(self, rule, own):
+        """The classes of a job and of all jobs it depends on, the values that wildcard switches on
+        the way have a case for, and whether all of it could be determined (an input function that
+        waits for a checkpoint cannot be evaluated yet)."""
+        key = (id(rule), tuple(sorted((k, str(v)) for k, v in own.items())))
+        if key in self._classes_memo:
+            return self._classes_memo[key]
+        self._classes_memo[key] = (set(), {}, False)  # a cycle would be an error elsewhere
+        classes, cases, known = {type(rule).__name__}, {}, True
+        wildcards = _Wildcards(own)
+        for val in rule.inputs.values():
+            if _is_input_function(val):
+                try:
+                    val = _dynamic(val, wildcards)
+                except Exception:
+                    known = False
+                    continue
+            if isinstance(val, Switch):
+                if val._is_wildcard:
+                    cases.setdefault(val.name, set()).update(map(str, val.cases))
+                try:
+                    val = rule._switch_case(val, wildcards)
+                except Exception:
+                    val = None
+            if not isinstance(val, OutputPromise):
+                continue
+            source = val.rule_or_loop
+            if isinstance(source, LoopPromise):
+                try:
+                    members = [source.rule._own_wildcards(wc) for wc in source.members(own)]
+                except Exception:
+                    known = False
+                    continue
+                upstream = [(source.rule, wc) for wc in members]
+            else:
+                upstream = [(source, source._own_wildcards(own))]
+            for up_rule, up_wc in upstream:
+                c, k, ok = self._job_classes(up_rule, up_wc)
+                classes |= c
+                known = known and ok
+                for name, values in k.items():
+                    cases.setdefault(name, set()).update(values)
+        self._classes_memo[key] = (classes, cases, known)
+        return classes, cases, known
 
 
     def _check_writable_folders(self):
@@ -2967,7 +3082,10 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
             wildcard, e.g. `fod`), its variants (the wildcard's values), and for each variant the
             parameters per rule class, e.g. `{'fod': {'csd': {}, 'ss3t': {'DwiFod': {'method':
             'ss3t'}}}}`. A job with `fod=ss3t` gets these parameters, unless its constructor sets
-            them. The values of a dimension in `foreach()` must be among its variants.
+            them. The values of a dimension in `foreach()` must be among its variants. A variant
+            can be based on another, e.g. `'ss3t-fine': {'base': 'ss3t', 'Tckgen': {'cutoff': 0.05}}`:
+            its base's parameters with its own on top, sharing the base's jobs where it changes
+            nothing (see the how-to page "Compare pipeline variants").
         options: Settings of snakeplusplus itself, e.g. from a `snakeplusplus:` section in the
             config: `diagram` and `timeline` (both True by default) let each target write a
             diagram and a timeline of its jobs into its result folder when it finishes.
@@ -3013,12 +3131,51 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
             raise ValueError(f"configure(): variants.{dim} must map each variant to its parameters per rule "
                              f"class, e.g. {{'csd': {{}}, 'ss3t': {{'DwiFod': {{'method': 'ss3t'}}}}}}")
         for value, classes in values.items():
+            classes = {k: v for k, v in (classes or {}).items() if k != 'base'} if isinstance(classes, dict) else classes
             if not isinstance(classes, dict) or not all(isinstance(c, dict) for c in classes.values()):
                 raise ValueError(f"configure(): variants.{dim}.{value} must map rule classes to their "
                                  f"parameters, e.g. {{'DwiFod': {{'method': 'ss3t'}}}}, or be empty: {{}}")
     _builder = PipelineBuilder(pathvars,config_params or {},env or {},retry_failed,check_names)
     _builder.options = {**_OPTIONS, **options}
-    _builder.variants = {dim: {str(v): (c or {}) for v, c in values.items()} for dim, values in variants.items()}
+    _builder.variants, _builder.variant_bases, _builder.variant_own = _resolve_variant_bases(variants)
+
+
+def _resolve_variant_bases(variants):
+    """Variants with a base, e.g. `legacy-dn: {base: legacy, DwiPrep: {denoise: true}}`: the variant
+    is its base with these parameters on top. Returns ({dim: {variant: all its parameters per class}},
+    {dim: {variant: its base}}, {dim: {variant: its own parameters per class}})."""
+    own = {dim: {str(v): dict(c or {}) for v, c in values.items()} for dim, values in variants.items()}
+    bases = {}
+    for dim, values in own.items():
+        for value, classes in values.items():
+            if 'base' not in classes:
+                continue
+            base = str(classes.pop('base'))
+            if base not in values:
+                raise ValueError(f"configure(): variants.{dim}.{value} has base {base!r}, which is not a variant "
+                                 f"of {dim}; its variants are: {', '.join(values)}")
+            if not classes:
+                raise ValueError(f"configure(): variants.{dim}.{value} is the same as its base {base}: give it "
+                                 f"the parameters in which it differs, or leave it out")
+            bases.setdefault(dim, {})[value] = base
+    resolved = {}
+    for dim, values in own.items():
+        resolved[dim] = {}
+        for value in values:
+            chain, v = [], value
+            while v is not None:
+                if v in chain:
+                    raise ValueError(f"configure(): variants.{dim}: the bases form a cycle: "
+                                     f"{' -> '.join(chain + [v])}")
+                chain.append(v)
+                v = bases.get(dim, {}).get(v)
+            merged = {}
+            for v in reversed(chain):  # the base first, then each variant's own parameters on top
+                for cls, params in values[v].items():
+                    merged[cls] = {**merged.get(cls, {}), **params}
+            resolved[dim][value] = merged
+    derived = {dim: {v: own[dim][v] for v in b} for dim, b in bases.items()}
+    return resolved, bases, derived
 
 
 def target(*rules_or_loops, name=None):

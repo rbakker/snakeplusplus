@@ -96,7 +96,10 @@ the Snakefile and in `config/config.yaml`, the entries of `config/samples.json`,
 - A different upstream rule per wildcard or parameter: `switch('prep', {'a': x.get_output('t1w'),
   'b': y.get_output('t1w')})`; prefer it to `when()`, which is kept for compatibility.
 - Pipeline variants: list them under `variants:` in the config, with their parameters per rule
-  class; see the how-to page "Compare pipeline variants".
+  class; see the how-to page "Compare pipeline variants". A variant that is another with a few
+  parameters changed gets `base: <variant>`, and shares the base's jobs where it changes nothing.
+  It may differ only in those parameters: never branch on the variant's value in `run()` or in an
+  input function; use `switch()` for that.
 - Results that another pipeline with the same rule already has: `Rule().reuse_from(folder)`,
   read-only; jobs it does not have, or has with other parameters, run here. See the how-to page
   "Use results of another pipeline".

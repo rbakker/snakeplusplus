@@ -1054,6 +1054,112 @@ def test_conda_env_needs_conda(tmp_path):
         assert 'have a conda_env, but Snakemake runs without conda' not in p.stdout + p.stderr, args
 
 
+BASE_VARIANTS_SNAKEFILE = """
+from pathlib import Path
+import snakeplusplus
+from snakeplusplus import SnakeRule, Field, target, switch
+snakeplusplus.configure(dict(logs='logs', results='results'), variants=config.get('variants'))
+
+class Step(SnakeRule):
+    result_template = 'sub-{subject}/{rule}({prep})'
+    class InputModel:
+        dwi: Path | None = None
+    class ParamModel:
+        strength: int = 1
+    class OutputModel:
+        dwi: Path = Field('dwi.txt')
+    def run(self, job, input, output, params, wildcards):
+        before = input.dwi.read_text() if input.dwi else wildcards.subject
+        output.dwi.write_text(f'{before} > {self.name}({params.strength})')
+
+class Qsiprep(Step): pass
+class Denoise(Step): pass
+class Eddy(Step): pass
+class Bias(Step): pass
+class Fod(Step): pass
+
+qsiprep = Qsiprep()
+denoise = Denoise()
+eddy = Eddy().set_input(dwi=denoise.get_output('dwi'))
+bias = Bias().set_input(dwi=eddy.get_output('dwi'))
+fod = Fod().set_input(dwi=switch('prep', {'qsiprep': qsiprep.get_output('dwi'), 'legacy': bias.get_output('dwi')}))
+everything = target(fod.foreach(subject=['01']).foreach(prep=config['scenarios']))
+snakeplusplus.build(locals())
+"""
+
+BASE_VARIANTS = {'qsiprep': {}, 'legacy': {},
+                 'legacy-strong': {'base': 'legacy', 'Eddy': {'strength': 5}},
+                 'legacy-dn': {'base': 'legacy', 'Denoise': {'strength': 3}}}
+
+
+def test_variants_with_a_base(tmp_path):
+    import yaml
+    (tmp_path / 'Snakefile').write_text(BASE_VARIANTS_SNAKEFILE)
+
+    def run(variants, scenarios, *args):
+        (tmp_path / 'config.yaml').write_text(yaml.safe_dump({'variants': {'prep': variants}, 'scenarios': scenarios}))
+        return subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '--configfile', 'config.yaml', *args],
+                              capture_output=True, text=True, cwd=tmp_path)
+    scenarios = list(BASE_VARIANTS)
+    p = run(BASE_VARIANTS, scenarios)
+    assert p.returncode == 0, p.stdout + p.stderr
+    # legacy-strong shares denoise with legacy; legacy-dn changes Denoise, so has its own
+    assert jobs_run(p).count('denoise') == 2 and jobs_run(p).count('eddy') == 3
+    assert jobs_run(p).count('qsiprep') == 1 and jobs_run(p).count('fod') == 4
+    read = lambda v: (tmp_path / f'results/sub-01/fod({v})/dwi.txt').read_text()
+    assert read('qsiprep') == '01 > qsiprep(1) > fod(1)'
+    assert read('legacy') == '01 > denoise(1) > eddy(1) > bias(1) > fod(1)'
+    assert read('legacy-strong') == '01 > denoise(1) > eddy(5) > bias(1) > fod(1)'
+    assert read('legacy-dn') == '01 > denoise(3) > eddy(1) > bias(1) > fod(1)'
+    assert not (tmp_path / 'results/sub-01/denoise(legacy-strong)').exists()
+
+    # a change to one variant reruns only its own jobs
+    changed = {**BASE_VARIANTS, 'legacy-strong': {'base': 'legacy', 'Eddy': {'strength': 6}}}
+    p = run(changed, scenarios)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs_run(p) == ['bias', 'eddy', 'everything', 'fod']
+
+    # only a variant with a base: its shared jobs run under the base's name
+    p = run(changed, ['legacy-strong'], '-n', '--forceall')
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert 'stamps/denoise/01/legacy/job' in p.stdout and 'legacy-strong/job' in p.stdout
+
+    # a variant of a variant: the parameters add up
+    deeper = {**BASE_VARIANTS, 'legacy-both': {'base': 'legacy-dn', 'Eddy': {'strength': 7}}}
+    p = run(deeper, ['legacy-both'])
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert read('legacy-both') == '01 > denoise(3) > eddy(7) > bias(1) > fod(1)'
+    assert 'denoise' not in jobs_run(p)   # shared with legacy-dn, which ran before
+
+
+def test_variants_with_a_base_are_checked(tmp_path):
+    import yaml
+    (tmp_path / 'Snakefile').write_text(BASE_VARIANTS_SNAKEFILE)
+
+    def run(variants, snakefile=BASE_VARIANTS_SNAKEFILE):
+        (tmp_path / 'Snakefile').write_text(snakefile)
+        (tmp_path / 'config.yaml').write_text(yaml.safe_dump({'variants': {'prep': variants}, 'scenarios': list(variants)}))
+        p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '-n', '--configfile', 'config.yaml'],
+                           capture_output=True, text=True, cwd=tmp_path)
+        return p.stdout + p.stderr
+    out = run({**BASE_VARIANTS, 'x': {'base': 'legcy', 'Eddy': {'strength': 2}}})
+    assert "variants.prep.x has base 'legcy', which is not a variant of prep" in out
+    out = run({**BASE_VARIANTS, 'x': {'base': 'y', 'Eddy': {'strength': 2}}, 'y': {'base': 'x', 'Eddy': {'strength': 3}}})
+    assert "variants.prep: the bases form a cycle: x -> y -> x" in out
+    out = run({**BASE_VARIANTS, 'x': {'base': 'legacy'}})
+    assert "variants.prep.x is the same as its base legacy: give it the parameters in which it differs" in out
+    # a class that does not carry the dimension: the variant would change nothing
+    out = run({**BASE_VARIANTS, 'x': {'base': 'legacy', 'Qsiprep': {'strength': 2}}},
+              BASE_VARIANTS_SNAKEFILE.replace("class Qsiprep(Step): pass",
+                                              "class Qsiprep(Step):\n    result_template = 'sub-{subject}/{rule}'"))
+    assert "variants.prep.x sets parameters of Qsiprep, but no rule of class Qsiprep has the wildcard {prep}" in out
+    # a parameter function in a rule that may be shared
+    out = run(BASE_VARIANTS, BASE_VARIANTS_SNAKEFILE.replace("denoise = Denoise()",
+                                                             "denoise = Denoise(strength=lambda wc: 2)"))
+    assert ("Rule denoise (Denoise): parameter strength is a function of the wildcards, but its jobs may be "
+            "shared between variants of prep with a base") in out
+
+
 def test_named_targets(tmp_path):
     # targets made in a loop, named with name=; the first target made stays the default
     loop = ("for s in ['a', 'b']:\n"
