@@ -2576,8 +2576,11 @@ class PipelineBuilder:
                 passed[name] = obj
         self._check_variants(passed)
 
-        # parameters for a class that no rule has: most likely a typo, which would go unnoticed
+        # parameters for a class that no rule has and that the Snakefile does not know either: most
+        # likely a typo, which would go unnoticed. A class that the Snakefile imports but does not
+        # use in this configuration (e.g. a rule only some scenarios have) is no typo: no warning
         classes = {type(obj).__name__ for obj in passed.values()}
+        classes |= {o.__name__ for o in namespace.values() if isinstance(o, type) and issubclass(o, SnakeRule)}
         unknown = [c for c in self.config_params if c not in classes]
         if unknown and getattr(namespace.get('workflow'), 'is_main_process', True):
             import difflib
