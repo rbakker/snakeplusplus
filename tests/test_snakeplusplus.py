@@ -2870,6 +2870,74 @@ def test_timeline_while_running(tmp_path):
     assert p.stdout.splitlines()[-1] == '4 of 6 jobs succeeded, 2 failed'   # broken, and the target
 
 
+BY_EXAMPLE = HERE.parent / 'examples' / 'variants-by-example'
+
+
+def _by_example(tmp_path, case, *args, config=None):
+    """Run one case of the page "Variants and scenarios by example" in a copy of its folder."""
+    if not (tmp_path / 'steps.py').exists():
+        for f in BY_EXAMPLE.iterdir():
+            if f.suffix in ('.py', '.smk', '.yaml'):
+                shutil.copy(f, tmp_path / f.name)
+    if config is not None:
+        (tmp_path / f'case{case}.yaml').write_text(config)
+    p = subprocess.run([sys.executable, '-m', 'snakemake', '-c2', '-s', f'case{case}.smk', *args],
+                       cwd=tmp_path, capture_output=True, text=True)
+    counts = {}
+    for job in jobs_run(p):
+        counts[job] = counts.get(job, 0) + 1
+    counts.pop('everything', None)
+    return p, counts
+
+
+def test_variants_by_example(tmp_path):
+    read = lambda case, folder: (tmp_path / f'results/case{case}/{folder}/x.txt').read_text()
+    # case 1: one setting at a time
+    p, jobs = _by_example(tmp_path, 1)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs == {'a': 1, 'b': 1, 'd': 1} and read(1, 'd') == 'a(1) > b(1) > d(1)'
+    p, jobs = _by_example(tmp_path, 1, '--config', 'params={"D": {"route": "c"}}')
+    assert jobs == {'c': 1, 'd': 1} and read(1, 'd') == 'c(1) > d(1)'
+    # case 2: settings of the last rule
+    p, jobs = _by_example(tmp_path, 2)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs == {'a': 1, 'b': 1, 'd': 2}
+    assert (read(2, 'd(weak)'), read(2, 'd(strong)')) == ('a(1) > b(1) > d(1)', 'a(1) > b(1) > d(5)')
+    # case 3: two routes
+    p, jobs = _by_example(tmp_path, 3)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs == {'a': 1, 'b': 1, 'c': 1, 'd': 2}
+    assert (read(3, 'd(ab)'), read(3, 'd(c)')) == ('a(1) > b(1) > d(1)', 'c(1) > d(1)')
+    # case 4: variants with a base that change earlier rules
+    p, jobs = _by_example(tmp_path, 4)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs == {'a': 2, 'b': 3, 'c': 1, 'd': 4}
+    assert [read(4, f'd({v})') for v in ('ab', 'c', 'ab-a5', 'ab-b5')] == [
+        'a(1) > b(1) > d(1)', 'c(1) > d(1)', 'a(5) > b(1) > d(1)', 'a(1) > b(5) > d(1)']
+    assert sorted(f.name for f in (tmp_path / 'results/case4').iterdir() if f.name.startswith('a(')) == ['a(ab)', 'a(ab-a5)']
+    # case 5: two dimensions, three of the four combinations
+    p, jobs = _by_example(tmp_path, 5)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs == {'a': 1, 'b': 1, 'c': 1, 'd': 3}
+    assert sorted(f.name for f in (tmp_path / 'results/case5').iterdir() if f.name.startswith('d(')) == [
+        'd(ab,strong)', 'd(ab,weak)', 'd(c,weak)']
+
+
+def test_variants_by_example_mistakes(tmp_path):
+    out = lambda p: p.stdout + p.stderr
+    p, _ = _by_example(tmp_path, 2, '-n', config='variants:\n  level:\n    weak: {}\n    strong: {A: {strength: 5}}\n'
+                                              'scenarios: [weak, strong]\n')
+    assert ('variants.level.strong sets parameters of A, but no rule of class A has the wildcard {level}: add it '
+            'to their result_template') in out(p)
+    p, _ = _by_example(tmp_path, 2, '-n', config='variants:\n  level:\n    weak: {}\n    strong: {D: {strength: 5}}\n'
+                                              'scenarios: [weak, medium]\n')
+    assert 'D: level has no variant medium; its variants are: weak, strong (see variants in the config)' in out(p)
+    p, _ = _by_example(tmp_path, 4, '-n', config='variants:\n  route:\n    ab: {}\n    c: {}\n'
+                                              '    ab-a5: {A: {strength: 5}}\nscenarios: [ab, c, ab-a5]\n')
+    assert ("D.x: switch('route', ...): no case for route='ab-a5'. Add them, or annotate D.x as optional to get None "
+            "for them") in out(p)
+
+
 def test_variants_example(tmp_path):
     # the example of the page "Compare pipeline variants"
     for name in ['Snakefile', 'config.yaml']:

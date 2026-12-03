@@ -68,6 +68,7 @@ nav:
       - Continue when some jobs fail: how-to/failed-inputs.md
       - Choose an input per job: how-to/inputs-per-job.md
       - Compare pipeline variants: how-to/variants.md
+      - Variants and scenarios by example: how-to/variants-by-example.md
       - Temporary files: how-to/temporary-files.md
       - Reuse costly results: how-to/reuse-results.md
       - Use results of another pipeline: how-to/reuse-other-pipeline.md

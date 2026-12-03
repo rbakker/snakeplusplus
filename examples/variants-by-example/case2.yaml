@@ -1,0 +1,7 @@
+# --8<-- [start:config]
+variants:
+  level:
+    weak: {}
+    strong: {D: {strength: 5}}
+scenarios: [weak, strong]
+# --8<-- [end:config]

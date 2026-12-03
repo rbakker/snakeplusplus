@@ -4,7 +4,8 @@ Run several variants of a pipeline side by side, e.g. two ways of preprocessing 
 for the fibre orientations, and compare their results in one run. Each job runs once per
 combination of the variants it depends on: a preprocessing step runs once, whatever follows it.
 
-The examples on this page come from `examples/variants/`, which a test runs.
+The examples on this page come from `examples/variants/`, which a test runs. For the ideas one at
+a time, on a pipeline of four rules, see [Variants and scenarios by example](variants-by-example.md).
 
 ## Variants are wildcards
 

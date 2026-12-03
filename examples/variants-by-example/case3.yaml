@@ -1,0 +1,7 @@
+# --8<-- [start:config]
+variants:
+  route:
+    ab: {}
+    c: {}
+scenarios: [ab, c]
+# --8<-- [end:config]
