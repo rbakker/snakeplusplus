@@ -641,11 +641,11 @@ class SnakeRule:
     @classmethod
     def _wildcard_names(cls):
         names = _template_wildcards(cls.result_template)
-        if _builder is not None and _builder.scenario_mode and not getattr(cls, '_no_scenario', False):
-            if SCENARIO in names:
-                raise ValueError(f"{cls.__name__}: '{SCENARIO}' is the wildcard of the scenarios; it cannot be "
+        if _builder is not None and _builder.preset_mode and not getattr(cls, '_no_presets', False):
+            if PRESETS in names:
+                raise ValueError(f"{cls.__name__}: '{PRESETS}' is the wildcard of the presets; it cannot be "
                                  f"in a result_template")
-            names = names + [SCENARIO]
+            names = names + [PRESETS]
         return names
 
 
@@ -657,8 +657,8 @@ class SnakeRule:
         builder = _builder
         if builder is not None and getattr(builder, '_sharing', False):
             own = builder._shared_wildcards(self, own)
-        if builder is not None and builder.scenario_mode and own.get(SCENARIO, BASE_SCENARIO) != BASE_SCENARIO:
-            own = builder._scenario_job(self, own)
+        if builder is not None and builder.preset_mode and own.get(PRESETS, BASE_VARIANT) != BASE_VARIANT:
+            own = builder._preset_job(self, own)
         return own
 
 
@@ -1150,42 +1150,42 @@ class SnakeRule:
             if not field.is_required()
         }
         self._snake_params.update(params)
-        if _builder is not None and _builder.scenario_mode:
-            self._apply_scenario_variants()
+        if _builder is not None and _builder.preset_mode:
+            self._apply_presets()
         else:
             self._apply_variants(variants or {}, constructor)
 
 
-    def _apply_scenario_variants(self):
-        """Parameters that variants set for this rule, by its name or its class: they become
-        functions of the job's scenario. A variant has priority over the constructor, the config's
-        params and the default: otherwise a variant could change nothing without a word."""
+    def _apply_presets(self):
+        """Parameters that presets set for this rule, by its name or its class: they become
+        functions of the presets a job carries. A preset has priority over the constructor, the
+        config's params and the default: otherwise a preset could change nothing without a word."""
         cls, fields = type(self).__name__, self.ParamModel.model_fields
         tables = {}  # parameter -> {variant: value}
-        for variant, settings in _builder.scenario_variants.items():
-            for target in (cls, self.name):  # the rule's name over its class, within a variant
+        for preset, settings in _builder.presets.items():
+            for target in (cls, self.name):  # the rule's name over its class, within a preset
                 for key, v in settings.get(target, {}).items():
                     if key not in fields:
-                        raise ValueError(f"variants.{variant} sets {target}.{key}, but {cls} has no such "
+                        raise ValueError(f"presets.{preset} sets {target}.{key}, but {cls} has no such "
                                          f"parameter; its parameters are: {', '.join(fields) or 'none'}")
                     try:
                         TypeAdapter(fields[key].annotation).validate_python(v)
                     except Exception as e:
-                        raise ValueError(f"variants.{variant}: {target}.{key}={v!r} is not valid: {e}") from None
-                    tables.setdefault(key, {})[variant] = v
-        self._scenario_changes = {v for table in tables.values() for v in table}
+                        raise ValueError(f"presets.{preset}: {target}.{key}={v!r} is not valid: {e}") from None
+                    tables.setdefault(key, {})[preset] = v
+        self._preset_changes = {v for table in tables.values() for v in table}
         for key, table in tables.items():
             base = self._snake_params.get(key)
 
-            def by_scenario(wildcards, table=table, base=base):
-                value = getattr(wildcards, SCENARIO) if hasattr(wildcards, SCENARIO) else wildcards[SCENARIO]
+            def by_preset(wildcards, table=table, base=base):
+                value = getattr(wildcards, PRESETS) if hasattr(wildcards, PRESETS) else wildcards[PRESETS]
                 values = [table[v] for v in str(value).split(',') if v in table]
                 if values:
                     return values[-1]
                 return base(wildcards) if callable(base) else base
-            by_scenario.__name__ = 'variants.scenario'
-            self._snake_params[key] = by_scenario
-            self.params[key] = by_scenario
+            by_preset.__name__ = 'presets'
+            self._snake_params[key] = by_preset
+            self.params[key] = by_preset
 
 
     def _apply_variants(self, variants, constructor):
@@ -1285,6 +1285,9 @@ class SnakeRule:
                         shell_context=rule_context, linemaps=_get_builder().linemaps,
                         params=params_dict, wildcards=_as_dict(wildcards), stamp_file=stamp, tmpdir_autodelete=self.tmpdir_autodelete,
                         threads=rule_context.get('threads', 1)) as job:
+            # the presets this job carries, as in the config: e.g. for a record of how a result was made
+            carried = str(_as_dict(wildcards).get(PRESETS, BASE_VARIANT)) if _builder.preset_mode else BASE_VARIANT
+            job.presets = {} if carried == BASE_VARIANT else {n: _builder.presets[n] for n in carried.split(',')}
             if setup_error:
                 raise setup_error
             for key, field in self.OutputModel.model_fields.items():
@@ -1699,10 +1702,10 @@ class SnakeRule:
 
 
     def _name_template(self):
-        """The rule's name in its result folders and log names: with the scenario's suffix if the
-        config has scenarios (see _scenario_suffix)."""
-        if SCENARIO in self._wildcard_names():
-            return self.name + '{_scenario}'
+        """The rule's name in its result folders and log names: with the suffix of the presets a
+        job carries, if the config has presets (see _presets_suffix)."""
+        if PRESETS in self._wildcard_names():
+            return self.name + '{_presets}'
         return self.name
 
 
@@ -1731,7 +1734,7 @@ class SnakeRule:
         regex, pos, seen = '', 0, set()
         for m in re.finditer(r'\{(\w+)\}', template):
             name = m.group(1)
-            group = r'(?P<_scenario>(?:\([^/()]*\))?)' if name == '_scenario' else f'(?P<{name}>[^/]+?)'
+            group = r'(?P<_presets>(?:\([^/()]*\))?)' if name == '_presets' else f'(?P<{name}>[^/]+?)'
             regex += re.escape(template[pos:m.start()]) + (f'(?P={name})' if name in seen else group)
             seen.add(name)
             pos = m.end()
@@ -1744,9 +1747,9 @@ class SnakeRule:
                 if not m:
                     continue
                 d = m.groupdict()
-                if '_scenario' in d:  # the suffix of the rule's name: the scenario's wildcard value
-                    suffix = d.pop('_scenario')
-                    d[SCENARIO] = suffix[1:-1] if suffix else BASE_SCENARIO
+                if '_presets' in d:  # the suffix of the rule's name: the presets' wildcard value
+                    suffix = d.pop('_presets')
+                    d[PRESETS] = suffix[1:-1] if suffix else BASE_VARIANT
                 if all(d[k] == str(wildcards[k]) for k in d if wildcards and k in wildcards):
                     if d not in found:
                         found.append(d)
@@ -2387,7 +2390,7 @@ class TargetRule(SnakeRule):
     """A target: the jobs to make together, see `target()`. When its job runs, it writes a diagram
     and a timeline of the jobs it depends on into its result folder, unless switched off with
     `configure(..., options={'diagram': False, 'timeline': False})`."""
-    _no_scenario = True  # a target runs the scenarios; it is not run per scenario
+    _no_presets = True  # a target runs the variants; it is not run per variant
     class InputModel(Extensible):
         pass
 
@@ -2582,10 +2585,10 @@ def _pipeline_folder(workflow):
 
 
 def _with_suffix(wildcards):
-    """Wildcards with the field `_scenario` for result folders and log names (see _scenario_suffix)."""
+    """Wildcards with the field `_presets` for result folders and log names (see _presets_suffix)."""
     wildcards = _as_dict(wildcards)
-    if SCENARIO in wildcards:
-        wildcards['_scenario'] = _scenario_suffix(str(wildcards[SCENARIO]))
+    if PRESETS in wildcards:
+        wildcards['_presets'] = _presets_suffix(str(wildcards[PRESETS]))
     return wildcards
 
 
@@ -2639,11 +2642,11 @@ class PipelineBuilder:
         self.syncing = False      # True while _sync_job_states() works out which jobs are outdated
         self.options = dict(_OPTIONS)  # see configure(options=...)
         self.variants = {}  # see configure(variants=...)
-        self.scenario_mode = False     # configure(scenarios=...): every rule has the wildcard `scenario`
-        self.scenario_variants = {}    # {variant: {rule or class: {parameter: value}}}
-        self.scenario_order = {}       # {variant: its position in the config}
-        self.scenario_values = []      # the scenarios to run, as wildcard values
-        self._scenario_memo = {}
+        self.preset_mode = False     # configure(presets=...): every rule has the wildcard `presets`
+        self.presets = {}            # {preset: {rule or class: {parameter: value}}}
+        self.preset_order = {}       # {preset: its position in the config}
+        self.variant_values = []     # the variants to run, as values of the wildcard `presets`
+        self._preset_memo = {}
         self.variant_bases = {}  # {dimension: {variant: its base}}
         self.variant_own = {}    # {dimension: {variant with a base: its own parameters per class}}
         self._sharing = False    # whether jobs of variants with a base are shared yet (see _shared_wildcards)
@@ -2670,8 +2673,8 @@ class PipelineBuilder:
                 obj._configure(name,self.config_params.get(obj.__class__.__name__,{}),self.variants)
                 passed[name] = obj
         self._check_variants(passed)
-        if self.scenario_mode:
-            self._check_scenarios(passed)
+        if self.preset_mode:
+            self._check_presets(passed)
         self._check_shared_variant_params(passed)
         self._sharing = bool(self.variant_bases)
 
@@ -2803,53 +2806,53 @@ class PipelineBuilder:
         return classes, cases, known
 
 
-    def _check_scenarios(self, rules):
-        """Every rule or class a variant names must exist, and the variants of a scenario must not
+    def _check_presets(self, rules):
+        """Every rule or class a preset names must exist, and the presets of a variant must not
         set the same parameter of a rule to different values."""
         names = {r.name for r in rules.values()} | {type(r).__name__ for r in rules.values()}
-        for variant, settings in self.scenario_variants.items():
+        for preset, settings in self.presets.items():
             for target in settings:
                 if target not in names:
-                    raise ValueError(f"variants.{variant} sets parameters of {target}, which is neither a rule "
+                    raise ValueError(f"presets.{preset} sets parameters of {target}, which is neither a rule "
                                      f"nor a rule class of this pipeline")
-        for value in self.scenario_values:
-            variants = [] if value == BASE_SCENARIO else value.split(',')
+        for value in self.variant_values:
+            presets = [] if value == BASE_VARIANT else value.split(',')
             for rule in rules.values():
                 for key, fn in rule._snake_params.items():
-                    if getattr(fn, '__name__', '') != 'variants.scenario':
+                    if getattr(fn, '__name__', '') != 'presets':
                         continue
                     table = fn.__defaults__[0]
-                    set_by = {v: table[v] for v in variants if v in table}
+                    set_by = {v: table[v] for v in presets if v in table}
                     if len({repr(x) for x in set_by.values()}) > 1:
                         raise ValueError(
-                            f"scenario {value}: the variants {', '.join(set_by)} set {rule.name}.{key} to "
+                            f"variant {value}: the presets {', '.join(set_by)} set {rule.name}.{key} to "
                             f"different values ({', '.join(f'{v}: {x!r}' for v, x in set_by.items())})")
 
 
-    def _scenario_job(self, rule, own):
-        """The wildcards of the job that a job of a scenario is: with only the scenario's variants
-        that change this job's rule, or a job it depends on within the same scenario. The other
-        variants make no difference to its result, so the job is shared with the scenarios that
-        differ only in those."""
+    def _preset_job(self, rule, own):
+        """The wildcards of the job that a job of a variant is: with only the variant's presets that
+        change this job's rule, or a job it depends on within the same variant. The other presets
+        make no difference to its result, so the job is shared with the variants that differ only
+        in those."""
         key = (id(rule), tuple(sorted((k, str(v)) for k, v in own.items())))
-        if key not in self._scenario_memo:
-            relevant = self._scenario_relevant(rule, own)
-            value = ','.join(sorted(relevant, key=self.scenario_order.get)) or BASE_SCENARIO
-            self._scenario_memo[key] = {**own, SCENARIO: value}
-        return self._scenario_memo[key]
+        if key not in self._preset_memo:
+            relevant = self._relevant_presets(rule, own)
+            value = ','.join(sorted(relevant, key=self.preset_order.get)) or BASE_VARIANT
+            self._preset_memo[key] = {**own, PRESETS: value}
+        return self._preset_memo[key]
 
 
-    def _scenario_relevant(self, rule, own):
-        """The variants of a job's scenario that change its rule, or a job it depends on in the same
-        scenario. All of them if that cannot be determined yet (an input function that waits for
-        a checkpoint)."""
-        scenario = str(own[SCENARIO])
-        variants = set() if scenario == BASE_SCENARIO else set(scenario.split(','))
+    def _relevant_presets(self, rule, own):
+        """The presets of a job's variant that change its rule, or a job it depends on in the same
+        variant. All of them if that cannot be determined yet (an input function that waits for a
+        checkpoint)."""
+        variant = str(own[PRESETS])
+        presets = set() if variant == BASE_VARIANT else set(variant.split(','))
         key = ('relevant', id(rule), tuple(sorted((k, str(v)) for k, v in own.items())))
-        if key in self._scenario_memo:
-            return self._scenario_memo[key]
-        self._scenario_memo[key] = variants  # while computing
-        relevant = variants & getattr(rule, '_scenario_changes', set())
+        if key in self._preset_memo:
+            return self._preset_memo[key]
+        self._preset_memo[key] = presets  # while computing
+        relevant = presets & getattr(rule, '_preset_changes', set())
         wildcards = _Wildcards(own)
         for val in rule.inputs.values():
             try:
@@ -2868,15 +2871,15 @@ class PipelineBuilder:
                 else:
                     upstream = [(source, own)]
             except Exception:
-                self._scenario_memo[key] = variants
-                return variants
+                self._preset_memo[key] = presets
+                return presets
             for up_rule, wc in upstream:
                 wc = _as_dict(wc)
                 raw = {k: wc[k] for k in up_rule._wildcard_names() if k in wc}
-                if str(raw.get(SCENARIO)) != scenario:
-                    continue  # a loop over the scenarios: those jobs have their own
-                relevant |= self._scenario_relevant(up_rule, raw)
-        self._scenario_memo[key] = relevant
+                if str(raw.get(PRESETS)) != variant:
+                    continue  # a loop over the variants: those jobs have their own
+                relevant |= self._relevant_presets(up_rule, raw)
+        self._preset_memo[key] = relevant
         return relevant
 
 
@@ -3215,7 +3218,7 @@ _OPTIONS = {'diagram': True, 'timeline': True}
 
 
 def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names=True,umask=None,options=None,
-              variants=None,scenarios=None):
+              variants=None,presets=None):
     """Set up snakeplusplus; call it in the Snakefile before the rules are created.
 
     Args:
@@ -3277,8 +3280,8 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
             options[k] = v.lower() == 'true'  # e.g. from snakemake --config on the command line
         elif not isinstance(v, bool):
             raise ValueError(f"configure(): option {k} must be true or false, got {v!r}")
-    if scenarios is not None:
-        scenario_variants, scenario_values = _parse_scenarios(variants, scenarios)
+    if presets is not None:
+        presets, variant_values = _parse_presets(presets, variants)
         variants = {}
     variants = dict(variants or {})
     for dim, values in variants.items():
@@ -3293,52 +3296,52 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
     _builder = PipelineBuilder(pathvars,config_params or {},env or {},retry_failed,check_names)
     _builder.options = {**_OPTIONS, **options}
     _builder.variants, _builder.variant_bases, _builder.variant_own = _resolve_variant_bases(variants)
-    if scenarios is not None:
-        _builder.scenario_mode = True
-        _builder.scenario_variants = scenario_variants
-        _builder.scenario_order = {v: i for i, v in enumerate(scenario_variants)}
-        _builder.scenario_values = scenario_values
+    if presets is not None:
+        _builder.preset_mode = True
+        _builder.presets = presets
+        _builder.preset_order = {v: i for i, v in enumerate(presets)}
+        _builder.variant_values = variant_values
 
 
-SCENARIO = 'scenario'   # the implicit wildcard of every rule when the config has scenarios
-BASE_SCENARIO = '_'     # its value for the base scenario: no suffix in result folders and log names
+PRESETS = 'presets'    # the implicit wildcard of every rule when the config has presets
+BASE_VARIANT = '_'     # its value for the base variant: no suffix in result folders and log names
 
 
-def _scenario_suffix(value):
-    """What a scenario adds to a rule's name in its result folder and log name: nothing for the
-    base scenario, e.g. `(route_c,strong_b)` otherwise."""
-    return '' if value in (None, BASE_SCENARIO) else f'({value})'
+def _presets_suffix(value):
+    """What the presets a job carries add to its rule's name in its result folder and log name:
+    nothing for the base variant, e.g. `(route_c,strong_b)` otherwise."""
+    return '' if value in (None, BASE_VARIANT) else f'({value})'
 
 
-def _parse_scenarios(variants, scenarios):
-    """Variants as named sets of parameters, `{name: {rule or class: {parameter: value}}}`, and
-    scenarios as a list of combinations of variants (a name, a list of names, or empty for the
-    base). Returns the variants and the scenarios as wildcard values: the variant names in the
-    order of the config, joined with ',', or '_' for the base."""
-    variants = dict(variants or {})
-    for name, settings in variants.items():
+def _parse_presets(presets, variants):
+    """Presets as named collections of settings, `{name: {rule or class: {parameter: value}}}`, and
+    variants as a list of combinations of presets (a name, a list of names, or empty for the base
+    variant). Returns the presets, and the variants as values of the wildcard `presets`: the
+    preset names in the order of the config, joined with ',', or '_' for the base variant."""
+    presets = dict(presets or {})
+    for name, settings in presets.items():
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', str(name)):
-            raise ValueError(f"configure(): variant name {name!r}: use letters, digits and _ . -, starting "
+            raise ValueError(f"configure(): preset name {name!r}: use letters, digits and _ . -, starting "
                              f"with a letter or digit")
         if not isinstance(settings, dict) or not settings or \
                 not all(isinstance(k, str) and isinstance(v, dict) and v for k, v in settings.items()):
-            raise ValueError(f"configure(): variants.{name} must map rules or rule classes to the parameters "
-                             f"it changes, e.g. {{'Eddy': {{'repol': True}}}} or {{'eddy': {{'repol': True}}}}")
-    order = {v: i for i, v in enumerate(variants)}
-    if not isinstance(scenarios, (list, tuple)):
-        raise ValueError("configure(): scenarios must be a list; each scenario is a variant, a list of "
-                         "variants, or empty ([]) for the base")
+            raise ValueError(f"configure(): presets.{name} must map rules or rule classes to the parameters "
+                             f"it sets, e.g. {{'Eddy': {{'repol': True}}}} or {{'eddy': {{'repol': True}}}}")
+    order = {v: i for i, v in enumerate(presets)}
+    if not isinstance(variants, (list, tuple)):
+        raise ValueError("configure(): with presets, variants must be a list; each variant is a preset, a "
+                         "list of presets, or empty ([]) for the base variant")
     values = []
-    for entry in scenarios:
+    for entry in variants:
         names = [] if entry in (None, '', []) else [entry] if isinstance(entry, str) else list(entry)
-        unknown = [n for n in names if n not in variants]
+        unknown = [n for n in names if n not in presets]
         if unknown:
-            raise ValueError(f"configure(): scenario {entry!r}: {', '.join(map(str, unknown))} is not a variant; "
-                             f"the variants are: {', '.join(variants) or 'none'}")
-        value = ','.join(sorted(set(names), key=order.get)) or BASE_SCENARIO
+            raise ValueError(f"configure(): variant {entry!r}: {', '.join(map(str, unknown))} is not a preset; "
+                             f"the presets are: {', '.join(presets) or 'none'}")
+        value = ','.join(sorted(set(names), key=order.get)) or BASE_VARIANT
         if value not in values:
             values.append(value)
-    return variants, values
+    return presets, values
 
 
 def _resolve_variant_bases(variants):
@@ -3404,8 +3407,8 @@ def target(*rules_or_loops, name=None):
         raise TypeError("target() needs at least one rule or loop")
     inputs = {}
     builder = _builder
-    if builder is not None and builder.scenario_mode:  # a target runs all scenarios
-        rules_or_loops = [_for_all_scenarios(item, builder.scenario_values) for item in rules_or_loops]
+    if builder is not None and builder.preset_mode:  # a target runs all variants
+        rules_or_loops = [_for_all_variants(item, builder.variant_values) for item in rules_or_loops]
     for i, item in enumerate(rules_or_loops):
         rule = item.rule_or_loop if isinstance(item, OutputPromise) else item
         if isinstance(rule, LoopPromise):
@@ -3434,14 +3437,14 @@ def target(*rules_or_loops, name=None):
 _target_counter = itertools.count()
 
 
-def _for_all_scenarios(item, values):
-    """A rule or loop in a target, looped over the scenarios unless it chooses them itself."""
+def _for_all_variants(item, values):
+    """A rule or loop in a target, looped over the variants unless it chooses them itself."""
     if isinstance(item, TargetRule):
         return item
     if isinstance(item, SnakeRule):
-        return LoopPromise(item).foreach(**{SCENARIO: list(values)})
-    if isinstance(item, LoopPromise) and SCENARIO not in (item._known_wildcards() or set()):
-        return item.foreach(**{SCENARIO: list(values)})
+        return LoopPromise(item).foreach(**{PRESETS: list(values)})
+    if isinstance(item, LoopPromise) and PRESETS not in (item._known_wildcards() or set()):
+        return item.foreach(**{PRESETS: list(values)})
     return item
 
 

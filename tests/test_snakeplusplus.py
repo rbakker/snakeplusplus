@@ -3044,15 +3044,16 @@ def test_variants_by_example_mistakes(tmp_path):
             "for them") in out(p)
 
 
-SCENARIOS_SNAKEFILE = """
+PRESETS_SNAKEFILE = """
 configfile: 'config.yaml'
+import json
 from pathlib import Path
 from typing import Literal
 import snakeplusplus
-from snakeplusplus import target, switch
+from snakeplusplus import target, switch, Field
 from steps import Step
 snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'),
-                        variants=config.get('variants'), scenarios=config.get('scenarios'))
+                        variants=config.get('variants'), presets=config.get('presets'))
 
 class A(Step): pass
 class B(Step): pass
@@ -3063,6 +3064,12 @@ class D(Step):
     class ParamModel:
         strength: int = 1
         route: Literal['ab', 'c'] = 'ab'
+    class OutputModel:
+        x: Path = Field('x.txt')
+        presets: Path = Field('presets.json')
+    def run(self, job, input, output, params, wildcards):
+        output.x.write_text(input.x.read_text() + f' > {self.name}({params.strength})')
+        output.presets.write_text(json.dumps(job.presets))
 
 a = A()
 b = B().set_input(x=a.get_output('x'))
@@ -3073,48 +3080,53 @@ snakeplusplus.build(locals())
 """
 
 
-def test_scenarios(tmp_path):
+def test_presets(tmp_path):
     shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
-    (tmp_path / 'Snakefile').write_text(SCENARIOS_SNAKEFILE)
+    (tmp_path / 'Snakefile').write_text(PRESETS_SNAKEFILE)
 
     def run(config, *args):
         (tmp_path / 'config.yaml').write_text(config)
         p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args], cwd=tmp_path, capture_output=True, text=True)
-        jobs = jobs_run(p)
-        return p, sorted(j for j in jobs if j != 'everything')
-    read = lambda folder: (tmp_path / f'results/{folder}/x.txt').read_text()
+        return p, sorted(j for j in jobs_run(p) if j != 'everything')
+    read = lambda folder, name='x.txt': (tmp_path / f'results/{folder}/{name}').read_text()
 
-    # without scenarios: the plain pipeline
-    p, jobs = run('variants: {}\nscenarios: [[]]\n')
+    # only the base variant: the plain pipeline
+    p, jobs = run('presets: {}\nvariants: [[]]\n')
     assert p.returncode == 0, p.stdout + p.stderr
-    assert jobs == ['a', 'b', 'd'] and read('d') == 'a(1) > b(1) > d(1)'
+    assert jobs == ['a', 'b', 'd'] and read('d') == 'a(1) > b(1) > d(1)' and read('d', 'presets.json') == '{}'
     assert sorted(f.name for f in (tmp_path / 'logs').iterdir()) == ['a.log', 'b.log', 'd.log', 'everything.log']
 
-    # a job of a scenario only has the variants that change it, or a job it depends on
-    config = ('variants:\n  strong_b: {B: {strength: 5}}\n  route_c: {D: {route: c}}\n'
-              'scenarios: [[], strong_b, route_c, [strong_b, route_c]]\n')
+    # a job carries only the presets that change its rule, or a job it depends on
+    config = ('presets:\n  strong_b: {B: {strength: 5}}\n  route_c: {D: {route: c}}\n'
+              'variants: [[], strong_b, route_c, [strong_b, route_c]]\n')
     p, jobs = run(config)
     assert p.returncode == 0, p.stdout + p.stderr
     assert jobs == ['b', 'c', 'd', 'd']   # b(strong_b), c, d(strong_b), d(route_c)
     assert read('b(strong_b)') == 'a(1) > b(5)' and read('d(strong_b)') == 'a(1) > b(5) > d(1)'
     assert read('d(route_c)') == 'c(1) > d(1)'
-    assert not (tmp_path / 'results/d(route_c,strong_b)').exists()   # the same job as d(route_c)
+    assert not (tmp_path / 'results/d(strong_b,route_c)').exists()   # the same job as d(route_c)
     assert (tmp_path / 'logs/d(strong_b).log').exists()
+    assert json.loads(read('d(strong_b)', 'presets.json')) == {'strong_b': {'B': {'strength': 5}}}
+    assert json.loads(read('d(route_c)', 'presets.json')) == {'route_c': {'D': {'route': 'c'}}}
     p, jobs = run(config)
     assert 'Nothing to be done' in p.stdout + p.stderr
 
-    # a change to a variant reruns only its jobs; a variant may name the rule instead of its class
+    # a change to a preset reruns only its jobs; a preset may name the rule instead of its class
     p, jobs = run(config.replace('B: {strength: 5}', 'b: {strength: 6}'))
     assert jobs == ['b', 'd'] and read('d(strong_b)') == 'a(1) > b(6) > d(1)'
 
     # mistakes
-    out = lambda config: run(config, '-n')[0].stdout + run(config, '-n')[0].stderr
-    assert ('variants.x sets parameters of E, which is neither a rule nor a rule class of this pipeline'
-            in out('variants:\n  x: {E: {strength: 2}}\nscenarios: [[], x]\n'))
-    assert ('scenario x,y: the variants x, y set b.strength to different values (x: 2, y: 3)'
-            in out('variants:\n  x: {B: {strength: 2}}\n  y: {b: {strength: 3}}\nscenarios: [[], [x, y]]\n'))
-    assert ("configure(): scenario ['x', 'z']: z is not a variant; the variants are: x"
-            in out('variants:\n  x: {B: {strength: 2}}\nscenarios: [[], [x, z]]\n'))
+    def out(config):
+        p, _ = run(config, '-n')
+        return p.stdout + p.stderr
+    assert ('presets.x sets parameters of E, which is neither a rule nor a rule class of this pipeline'
+            in out('presets:\n  x: {E: {strength: 2}}\nvariants: [[], x]\n'))
+    assert ('variant x,y: the presets x, y set b.strength to different values (x: 2, y: 3)'
+            in out('presets:\n  x: {B: {strength: 2}}\n  y: {b: {strength: 3}}\nvariants: [[], [x, y]]\n'))
+    assert ("configure(): variant ['x', 'z']: z is not a preset; the presets are: x"
+            in out('presets:\n  x: {B: {strength: 2}}\nvariants: [[], [x, z]]\n'))
+    assert ('presets.x sets B.width, but B has no such parameter; its parameters are: strength'
+            in out('presets:\n  x: {B: {width: 2}}\nvariants: [[], x]\n'))
 
 
 def test_variants_example(tmp_path):

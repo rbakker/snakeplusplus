@@ -890,6 +890,9 @@ class JobMonitor():
         self.shell_context = shell_context or {}
         self.params = params      # dict, written to line 4 of the log as single-line JSON
         self.wildcards = wildcards  # dict, written to line 4 too, before the parameters
+        # the presets this job carries, {name: {rule or class: {parameter: value}}}, as in the config
+        # (only those that make its result differ from the base variant's), e.g. to record them
+        self.presets = {}
         self.linemaps = linemaps  # Snakemake's line maps, to report correct line numbers in the Snakefile
         self.stamp_file = stamp_file  # file that Snakemake tracks as the job's output, written on completion
 
