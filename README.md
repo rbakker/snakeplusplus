@@ -62,7 +62,9 @@ snakeplusplus.build(locals())
 pip install snakeplusplus
 ```
 
-For development: `pip install -e ".[test]"`, then `pytest`.
+For development: `pip install -e ".[test]"`, then `pytest -n auto` (all tests, in parallel), or
+e.g. `pytest -k reuse_from` for the tests of one feature. On GitHub, every push runs all tests on
+the oldest and newest supported Python (`.github/workflows/tests.yml`).
 
 ## A diagram of a pipeline
 

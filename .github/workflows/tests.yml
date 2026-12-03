@@ -1,0 +1,50 @@
+# Runs the tests on every push and pull request, so they need not be waited for locally.
+# The tests are split over parallel jobs (pytest-split), each with several workers (pytest-xdist),
+# on the oldest and the newest supported Python. The docs are built too, as on GitHub Pages.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:   # also allows a manual run from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:   # a new push to the same branch cancels the run that is still going
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests (Python ${{ matrix.python }}, part ${{ matrix.group }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false   # show all failures, not only the first part's
+      matrix:
+        python: ['3.11', '3.13']
+        group: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      # Snakemake pinned to the version the tests are written against; raise it deliberately
+      - run: pip install -e ".[test]" "snakemake==9.27.1" pytest-split
+      - run: python -m pytest -q -n 4 --splits 4 --group ${{ matrix.group }} -rs tests/test_snakeplusplus.py
+
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[docs]"
+      - run: mkdocs build --strict

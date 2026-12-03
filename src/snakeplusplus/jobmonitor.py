@@ -974,7 +974,7 @@ class JobMonitor():
         if exc_type is not None and not issubclass(exc_type, Exception):
             # KeyboardInterrupt/SystemExit: the job was cancelled. No stamp file is written,
             # so Snakemake will rerun the job next time.
-            self.log(f'"{self.job_name}" was cancelled after {format_elapsed(elapsed)} (h:mm:ss, {exc_type.__name__}){_job_memory_text(getattr(self, '_commands_peak', None))}.')
+            self.log(f'"{self.job_name}" was cancelled after {format_elapsed(elapsed)} (h:mm:ss, {exc_type.__name__}){_job_memory_text(getattr(self, "_commands_peak", None))}.')
             self._write_mapping()  # so that partial outputs can be cleaned up when the job reruns
             stale_log = replace_inner_extension(self.log_file, '.stale')
             os.rename(self.running_log, stale_log)
@@ -983,7 +983,7 @@ class JobMonitor():
 
         if exc_type is None:
             # Process is ready.
-            self.log(f'"{self.job_name}" completed in {format_elapsed(elapsed)} (h:mm:ss){_job_memory_text(getattr(self, '_commands_peak', None))}.')
+            self.log(f'"{self.job_name}" completed in {format_elapsed(elapsed)} (h:mm:ss){_job_memory_text(getattr(self, "_commands_peak", None))}.')
         else:
             # An error occured. Report it: the message first, then where it happened in the
             # user's code (with line numbers of the Snakefile, via Snakemake's linemaps).
@@ -1005,7 +1005,7 @@ class JobMonitor():
                         pass  # the advice is a bonus; the error itself is reported anyway
                 err = message + '\n' + ''.join(where).rstrip()
             self.error(err)
-            self.log(f'"{self.job_name}" failed after {format_elapsed(elapsed)} (h:mm:ss){_job_memory_text(getattr(self, '_commands_peak', None))}.')
+            self.log(f'"{self.job_name}" failed after {format_elapsed(elapsed)} (h:mm:ss){_job_memory_text(getattr(self, "_commands_peak", None))}.')
 
         self._write_mapping()
         final_log = replace_inner_extension(self.log_file, '.error') if self.result._errors else self.log_file
