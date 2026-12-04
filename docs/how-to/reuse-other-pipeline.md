@@ -29,7 +29,7 @@ Note: job sub-01_ses-1_qsiprep is not reused from /pipelines/preprocessing, beca
 ```
 
 A job that failed there, was interrupted or is running, counts as not completed. The parameters
-are those of this pipeline's job, from its constructor, variants, config and defaults, compared
+are those of this pipeline's job, from its presets, constructor, config and defaults, compared
 with the ones logged there.
 
 ## Read-only

@@ -1087,9 +1087,9 @@ class SnakeRule:
         - `rule.foreach(subject=find.get_output('subjects'))` or `rule.foreach(find.get_output('sessions'))`:
           the values, or the dicts, that a checkpoint produced as an output.
 
-        With `partial=True`, the dicts may hold more than this rule's wildcards, e.g. scenarios
-        of pipeline variants: each dict is reduced to this rule's wildcards, and duplicates are
-        left out. Without it, keys that are not wildcards of the rule are an error.
+        With `partial=True`, the dicts may hold more than this rule's wildcards, e.g. rows of a
+        sample sheet: each dict is reduced to this rule's wildcards, and duplicates are left
+        out. Without it, keys that are not wildcards of the rule are an error.
 
         Chained calls are nested loops, outer first: `rule.foreach(subject=[...]).foreach(session=[...])`
         gives all combinations. A function gets the wildcards of the receiving job and of the outer
@@ -1820,8 +1820,9 @@ def switch(name, cases=None, **keywords):
 
     Checked when the Snakefile is loaded: `name` must be a wildcard or a parameter of the
     receiving rule, every case must fit the input's type, and every value that can occur needs
-    a case, unless the input admits None. The values that can occur are known for a dimension in
-    `configure(variants=...)`, a `bool` parameter, and a parameter of type `Literal[...]`. Each
+    a case, unless the input admits None. This is checked for a `bool` parameter and a parameter
+    of type `Literal[...]`, for the values this configuration can give it (see presets and
+    variants in `configure()`); a wildcard's values are not known in advance. Each
     job depends only on the case it uses: Snakemake does not run the others for it.
     """
     if not isinstance(name, str) or not name:
@@ -2005,7 +2006,7 @@ def _loop_level(rule, args, kwargs, partial=False):
         if unknown:
             raise TypeError(f"{cls} has no wildcard(s) {', '.join(sorted(unknown))}; it has: "
                             f"{', '.join(names) or 'none'}. For dicts that describe more than this rule, "
-                            f"e.g. scenarios, use foreach(..., partial=True)")
+                            f"e.g. rows of a sample sheet, use foreach(..., partial=True)")
         for k, v in d.items():
             _check_values(cls, k, [v])
     return ('dicts', dicts)
@@ -2710,7 +2711,7 @@ class PipelineBuilder:
 
         # parameters for a class that no rule has and that the Snakefile does not know either: most
         # likely a typo, which would go unnoticed. A class that the Snakefile imports but does not
-        # use in this configuration (e.g. a rule only some scenarios have) is no typo: no warning
+        # use in this configuration (e.g. a rule only some variants have) is no typo: no warning
         classes = {c for obj in passed.values() for c in _param_classes(obj)}
         classes |= {o.__name__ for o in namespace.values() if isinstance(o, type) and issubclass(o, SnakeRule)}
         unknown = [c for c in self.config_params if c not in classes]
@@ -3155,22 +3156,17 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
             write it too, and colleagues can continue the pipeline. It applies to the jobs and the
             tools they run, whatever the umask of the person who runs the pipeline. Default: that
             person's own umask.
-        variants: Parameters per variant, usually `config.get('variants')`: for each dimension (a
-            wildcard, e.g. `fod`), its variants (the wildcard's values), and for each variant the
-            parameters per rule class, e.g. `{'fod': {'csd': {}, 'ss3t': {'DwiFod': {'method':
-            'ss3t'}}}}`. A job with `fod=ss3t` gets these parameters, unless its constructor sets
-            them. The values of a dimension in `foreach()` must be among its variants. A variant
-            can be based on another, e.g. `'ss3t-fine': {'base': 'ss3t', 'Tckgen': {'cutoff': 0.05}}`:
-            its base's parameters with its own on top, sharing the base's jobs where it changes
-            nothing (see the how-to page "Compare pipeline variants").
         presets: Named collections of settings, usually `config.get('presets')`:
             `{'legacy': {'PrepRoute': {'route': 'legacy'}}, 'dn': {'dwi_denoise': {'extent': 7}}}`.
-            A preset names rules or rule classes, a class applying to its subclasses too. With
-            presets, `variants` is a list of combinations of presets to run, e.g. `[[], 'legacy',
-            ['legacy', 'dn']]`, `[]` being the base variant. A preset's setting wins over
-            everything else; within a preset, a rule's name wins over its class, and a class over
-            its parent classes. A job carries the presets that change it or a job it depends on,
-            which are the suffix of its result folder and log name, e.g. `slant(legacy)`.
+            A preset names rules or rule classes, a class applying to its subclasses too. A
+            preset's setting wins over everything else; within a preset, a rule's name wins over
+            its class, and a class over its parent classes.
+        variants: The versions of the pipeline to run, usually `config.get('variants')`: a list of
+            combinations of presets, e.g. `[[], 'legacy', ['legacy', 'dn']]`, `[]` being the base
+            variant. A target runs them all. A job carries the presets that change it or a job it
+            depends on, joined with '+': the suffix of its result folder and log name, e.g.
+            `slant(legacy)`; it is shared by the variants that differ only in other presets (see
+            the how-to page "Compare pipeline variants").
         options: Settings of snakeplusplus itself, e.g. from a `snakeplusplus:` section in the
             config: `diagram` and `timeline` (both True by default) let each target write a
             diagram and a timeline of its jobs into its result folder when it finishes.

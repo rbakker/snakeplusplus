@@ -92,14 +92,16 @@ the Snakefile and in `config/config.yaml`, the entries of `config/samples.json`,
   a function of the outer wildcards: `.foreach(session=lambda wc: SESSIONS[wc.subject])`. Never
   pass two wildcards to one `foreach()`: that is an error, since it could mean all combinations
   or pairs. `a.where(subject='01')` is a single job. A list of dicts with more keys than the
-  rule's wildcards, e.g. scenarios from the config, needs `foreach(SCENARIOS, partial=True)`.
-- A different upstream rule per wildcard or parameter: `switch('prep', {'a': x.get_output('t1w'),
+  rule's wildcards needs `foreach(dicts, partial=True)`.
+- A different upstream rule per parameter or wildcard: `switch('route', {'a': x.get_output('t1w'),
   'b': y.get_output('t1w')})`; prefer it to `when()`, which is kept for compatibility.
-- Pipeline variants: list them under `variants:` in the config, with their parameters per rule
-  class; see the how-to page "Compare pipeline variants". A variant that is another with a few
-  parameters changed gets `base: <variant>`, and shares the base's jobs where it changes nothing.
-  It may differ only in those parameters: never branch on the variant's value in `run()` or in an
-  input function; use `switch()` for that.
+- Pipeline variants: `presets:` in the config are named collections of parameters, per rule class
+  (also for its subclasses) or per rule name; `variants:` lists the combinations of presets to run,
+  `[]` being the base variant. Nothing in the result templates; jobs that a variant does not
+  change are shared with the base variant. Different rules per variant: a `switch()` on a
+  parameter that a preset sets. A variant may differ only in parameters: never look at the
+  variant in `run()` or in an input function; record it with `job.presets`. A rule that compares
+  the variants loops with `foreach_variant()`. See the how-to page "Compare pipeline variants".
 - Results that another pipeline with the same rule already has: `Rule().reuse_from(folder)`,
   read-only; jobs it does not have, or has with other parameters, run here. See the how-to page
   "Use results of another pipeline".

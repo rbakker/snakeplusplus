@@ -120,16 +120,16 @@ Split did not produce 'tracts' for hemi=X (it made: L, R; log-file: logs/sub-01_
 
 ## Connections chosen per job: `switch()`
 
-`switch()` chooses a connection per job, by a wildcard or a parameter of the receiving rule. By a
-wildcard, e.g. a different preprocessing rule per pipeline variant:
+`switch()` chooses a connection per job, by a parameter or a wildcard of the receiving rule. By a
+parameter, e.g. a preprocessing route, which a [preset](../how-to/variants.md) can set per
+pipeline variant:
 
 ```python
-slant = Slant().set_input(t1w=switch('prep', {'qsiprep': qsiprep.get_output('t1w'),
-                                              'legacy': t1_resample.get_output('t1w')}))
+slant = Slant().set_input(t1w=switch('route', {'qsiprep': qsiprep.get_output('t1w'),
+                                               'legacy': t1_resample.get_output('t1w')}))
 ```
 
-By a parameter, e.g. an input that is only needed for an alternative method that takes long to
-compute:
+Or an input that is only needed for an alternative method that takes long to compute:
 
 ```python
 class Fit(SnakeRule):
@@ -143,23 +143,24 @@ fit = Fit().set_input(extra=switch('use_alt', {True: expensive.get_output('x')})
 
 Each job depends only on the case it uses: for a job whose `use_alt` is not `True`, the
 `expensive` job is not run, and `input.extra` is `None`. A parameter's value is the job's final
-one: from the constructor, a variant, the config or the default. Changing it reruns the job, as
-any parameter change does.
+one: from a preset, the constructor, the config or the default. Changing it reruns the job, as
+any parameter change does. By a wildcard, e.g. `switch('hemi', {'L': …, 'R': …})`, the case
+follows the job's wildcard value.
 
 When the Snakefile is loaded, snakeplusplus checks:
 
 - that the name is a wildcard or a parameter of the receiving rule;
 - the type of every case against the input, as for any connection;
 - that every value that can occur has a case, unless the input admits `None`, which a value
-  without a case then gets. The values are known for a `bool` parameter (`True`, `False`), a
-  parameter of type `Literal[...]`, and a dimension with [variants](../how-to/variants.md). For a
-  parameter, only the values that this configuration can give it need a case: its value in each
-  variant of the config, from the presets, or else from the constructor, the config's `params:`
-  or the default. A value that every variant overrides needs no case. A case
-  for a value the parameter cannot have at all is always an error:
+  without a case then gets. This is checked for a `bool` parameter (`True`, `False`) and a
+  parameter of type `Literal[...]`, for the values that this configuration can give it: its
+  value in each variant of the config, from the presets, or else from the constructor, the
+  config's `params:` or the default. A value that every variant overrides needs no case. A case
+  for a value the parameter cannot have at all is always an error. A wildcard's values are not
+  known in advance, so they are not checked:
 
 ```
-TypeError: Slant.t1w: switch('prep', ...): no case for prep='legacy'. Add them, or annotate
+TypeError: Slant.t1w: switch('route', ...): no case for route='legacy'. Add them, or annotate
 Slant.t1w as optional to get None for them
 ```
 

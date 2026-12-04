@@ -1,21 +1,21 @@
-# Variants and scenarios by example
+# Presets and variants by example
 
 Variants let one run compare several versions of a pipeline. This page builds them up in five
 small cases, on the same four rules, so that each idea shows on its own. Each case is a runnable
 Snakefile in `examples/variants-by-example/`, and a test checks the jobs and results shown here.
 For a realistic pipeline, see [Compare pipeline variants](variants.md).
 
-## Four words
+## Three words
 
 | word | what it is | where it is written |
 |---|---|---|
-| **dimension** | a wildcard whose values are versions of the pipeline, e.g. `route` | in the `result_template` of the rules whose results depend on it, and under `variants:` |
-| **variant** | one value of a dimension, e.g. `ab`, with the parameters it changes per rule class | under `variants:` in the config |
-| **scenario** | a variant, or a combination of variants of several dimensions, to run | a list in the config, used by the target |
-| **base** | the variant that another variant is a copy of, with a few parameters changed | `base:` in a variant |
+| **preset** | a named collection of settings: the parameters it sets, per rule or rule class | under `presets:` in the config |
+| **variant** | a version of the pipeline: a combination of presets | a list under `variants:` in the config |
+| **base variant** | the pipeline as configured, without presets | `[]` in that list |
 
-A variant belongs to a dimension, not to a rule: it can change parameters of any rule classes,
-as long as their rules carry the dimension.
+A job carries the presets of its variant that change its rule, or a job it depends on. They are
+in its name, e.g. `d(strong)`; the base variant's jobs have no suffix. A job that would be the
+same in several variants is shared by them, and runs once.
 
 ## The pipeline
 
@@ -29,8 +29,8 @@ that writes which steps made its result, with their `strength` parameter, e.g.
 
 ## Case 1: one setting at a time
 
-Without variants, the config sets the parameters, and `D` chooses its input by its parameter
-`route`:
+Without presets, the config's `params:` sets the parameters, and `D` chooses its input by its
+parameter `route`:
 
 ```python
 --8<-- "examples/variants-by-example/case1.smk:pipeline"
@@ -45,12 +45,11 @@ Without variants, the config sets the parameters, and `D` chooses its input by i
 | `a`, `b`, `d` | `a(1) > b(1) > d(1)` |
 
 With `route: c`, `c` and `d` run, and `d`'s result `c(1) > d(1)` replaces the previous one, in
-the same folder `d/`. There is one result at a time: to keep both, `d` needs a dimension.
+the same folder `d/`. There is one result at a time: to keep both, run them as variants.
 
 ## Case 2: compare settings of one rule
 
-To compare two settings of `D`, give `D` a dimension, `level`, and list its variants: the
-parameters each variant changes, per rule class. Only `D` has `{level}` in its template:
+A preset `strong` sets `D`'s strength, and the variants are the base variant and `strong`:
 
 ```python
 --8<-- "examples/variants-by-example/case2.smk:pipeline"
@@ -62,14 +61,13 @@ parameters each variant changes, per rule class. Only `D` has `{level}` in its t
 
 | jobs | results of `d` |
 |---|---|
-| `a`, `b` once; `d` twice | `d(weak)`: `a(1) > b(1) > d(1)`, `d(strong)`: `a(1) > b(1) > d(5)` |
+| `a`, `b` once; `d` twice | `d`: `a(1) > b(1) > d(1)`, `d(strong)`: `a(1) > b(1) > d(5)` |
 
-`A` and `B` do not have the dimension, so they run once, for both variants.
+`strong` does not change `A` or `B`, so they run once, for both variants.
 
 ## Case 3: compare two routes
 
-To compare the two routes, make the route a dimension, and let `switch()` choose `D`'s input by
-the wildcard. The variants change no parameters, so they are empty:
+A preset `route_c` sets the parameter that `D`'s `switch()` chooses its input by:
 
 ```python
 --8<-- "examples/variants-by-example/case3.smk:pipeline"
@@ -81,23 +79,13 @@ the wildcard. The variants change no parameters, so they are empty:
 
 | jobs | results of `d` |
 |---|---|
-| `a`, `b`, `c` once; `d` twice | `d(ab)`: `a(1) > b(1) > d(1)`, `d(c)`: `c(1) > d(1)` |
+| `a`, `b`, `c` once; `d` twice | `d`: `a(1) > b(1) > d(1)`, `d(route_c)`: `c(1) > d(1)` |
 
 Each job of `d` only runs the rules of its own route.
 
-## Case 4: variants that change earlier rules
+## Case 4: presets that change earlier rules
 
-To compare route `ab` with versions in which `A` or `B` is stronger, those rules need the
-dimension too: a variant can only change a rule that has the dimension in its template. And every
-rule after it needs the dimension as well, since its results then differ too; if it is missing,
-the Snakefile does not load, with a message that names the template to change. Here `A`, `B` and
-`D` have `{route}`; `C` does not:
-
-```python
---8<-- "examples/variants-by-example/case4.smk:pipeline"
-```
-
-The new variants are copies of `ab` with one parameter changed, so they get `base: ab`:
+Presets can change any rule, also early ones; nothing in the Snakefile changes for that:
 
 ```yaml title="case4.yaml"
 --8<-- "examples/variants-by-example/case4.yaml:config"
@@ -105,25 +93,17 @@ The new variants are copies of `ab` with one parameter changed, so they get `bas
 
 | rule | jobs |
 |---|---|
-| `a` | 2: `a(ab)`, shared with `ab-b5`; and `a(ab-a5)` |
-| `b` | 3: one each for `ab`, `ab-a5`, `ab-b5` |
+| `a` | 2: `a`, shared by the base variant and `b5`; and `a(a5)` (`route_c` does not use `A`) |
+| `b` | 3: `b`, `b(a5)`, `b(b5)` |
 | `c` | 1 |
-| `d` | 4 |
+| `d` | 4: `d`, `d(route_c)`, `d(a5)`, `d(b5)` |
 
-A variant with a base runs the base's job wherever it changes nothing: `ab-b5` changes `B`, not
-`A`, so it uses `a(ab)`. From the first rule it changes on, it has jobs of its own. In the switch,
-a variant with a base takes its base's case, so the switch only needs `ab` and `c`.
+`a5` changes `A`, so `b(a5)` runs too: `B` depends on `A`. `b5` changes `B` only, so it uses the
+base variant's `a`. From the first rule a preset changes on, a variant has jobs of its own.
 
-Without `base`, `ab-a5` would be a variant of its own: the Snakefile would not load until the
-switch had a case for it, and `a` would run for every variant of route `ab`.
+## Case 5: combinations of presets
 
-## Case 5: two dimensions, chosen combinations
-
-With two dimensions, the scenarios choose which combinations to run, here three of the four:
-
-```python
---8<-- "examples/variants-by-example/case5.smk:pipeline"
-```
+A variant can combine presets, here `route_c` and `strong`:
 
 ```yaml title="case5.yaml"
 --8<-- "examples/variants-by-example/case5.yaml:config"
@@ -131,29 +111,28 @@ With two dimensions, the scenarios choose which combinations to run, here three 
 
 | jobs | folders of `d` |
 |---|---|
-| `a`, `b`, `c` once; `d` three times | `d(ab,weak)`, `d(ab,strong)`, `d(c,weak)` |
+| `a`, `b`, `c` once; `d` four times | `d`, `d(strong)`, `d(route_c)`, `d(route_c+strong)` |
 
-`d.foreach(config['scenarios'])` loops over the scenarios, as dicts of wildcards. A loop over a
-rule with only some of the dimensions, e.g. a summary per route, takes the same list with
-`foreach(config['scenarios'], partial=True)`: each scenario is reduced to the rule's wildcards.
+The presets of a job are joined with `+`, in the order of the config. A rule that compares the
+variants loops over them with `foreach_variant()`; see [Compare pipeline
+variants](variants.md#comparing-the-variants).
 
 ## Rules of thumb
 
-- **Where the dimension goes:** in the template of every rule that a variant changes, and of all
-  rules after it, up to the target. Rules without it run once and serve all variants.
-- **Different parameters:** list them under the variant, per class.
-- **Different rules:** `switch()` on the dimension.
-- **A copy of a variant with a few changes:** `base:`. Then the dimension can be in all rules of a
-  chain; only the rules that change, and the ones after them, run again.
-- **Scenarios:** with one dimension, a list of variants; with several, a list of dicts.
+- **Different parameters:** a preset that sets them, per rule class or per rule.
+- **Different rules:** a parameter that a `switch()` chooses by, set by a preset.
+- **Variants to run:** a list of presets and combinations of presets; `[]` for the base variant.
+- **A variant differs only in parameters:** `run()` and input functions must not look at which
+  variant a job belongs to; record it with `job.presets`.
 
 ## Mistakes caught when the Snakefile is loaded
 
 | mistake | message |
 |---|---|
-| a variant changes a class whose rules do not have the dimension | `variants.level.strong sets parameters of A, but no rule of class A has the wildcard {level}: add it to their result_template` |
-| a scenario that is not a variant | `D: level has no variant medium; its variants are: weak, strong (see variants in the config)` |
-| a variant that a switch has no case for (and no base with one) | `D.x: switch('route', ...): no case for route='ab-a5'. Add them, or annotate D.x as optional to get None for them` |
+| a preset names something that is neither a rule nor a rule class | `presets.strong sets parameters of E, which is neither a rule nor a rule class of this pipeline` |
+| a variant with a preset that does not exist | `configure(): variant 'medium': medium is not a preset; the presets are: strong` |
+| a value that the parameter cannot have | `presets.route_x: D.route='x' is not valid: …` |
+| two presets of a variant that set the same parameter differently | `variant a5+a6: the presets a5, a6 set a.strength to different values (a5: 5, a6: 6)` |
 
-One mistake is not caught: a variant that changes a class that none of its jobs uses, e.g. a
-variant of route `c` that changes `A`. It has no effect.
+One mistake is not caught: a preset that changes a rule that none of its variant's jobs uses,
+e.g. `route_c` combined with a preset for `A`. It has no effect.
