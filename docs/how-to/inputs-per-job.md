@@ -24,10 +24,10 @@ wildcards of the receiving rule. Both are checked when the Snakefile is loaded; 
 
 ## A different rule per wildcard or parameter
 
-`slant.switch('route', {'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')})`
+`slant.switch_param('route').case('qsiprep', qsiprep.get_output('t1w')).case('legacy', legacy.get_output('t1w'))`
 takes the input from another rule depending on the job's wildcard or parameter, and
-`fit.switch('use_alt', {True: expensive.get_output('x')})` connects an input only for jobs with
-`use_alt=True`; see [Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch).
+`fit.switch_param('use_alt').case(True, expensive.get_output('x'))` connects an input only for jobs with
+`use_alt=True`; see [Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch_param).
 
 ## Files that a checkpoint found
 
@@ -55,4 +55,4 @@ What you give up with a function:
 - **the diagram** shows no arrow for it, since the connection is only known per job; the rule's
   card lists the function.
 
-So use a function only when a pattern or `switch()` cannot express the choice.
+So use a function only when a pattern or `switch_param()` cannot express the choice.

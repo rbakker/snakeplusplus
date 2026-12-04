@@ -54,7 +54,7 @@ A target runs all variants of the config: `target(compare)` is enough.
 ## Different rules: a switch on a parameter
 
 Where variants differ in rules, e.g. two preprocessing pipelines, a parameter chooses between
-them with the rule's `switch()`, and a preset sets that parameter:
+them with the rule's `switch_param()`, and a preset sets that parameter:
 
 ```python
 --8<-- "examples/variants/Snakefile:connections"
@@ -64,7 +64,7 @@ them with the rule's `switch()`, and a preset sets that parameter:
 of `slant(legacy)` takes its input from `t1_resample`; Snakemake only runs the rule that a job
 uses. The switch needs a case for each value that the parameter can have in this configuration,
 so a pipeline that only creates the rules of the routes it uses only needs their cases; see
-[Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch).
+[Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch_param).
 
 ## A variant with fewer jobs
 
@@ -114,7 +114,7 @@ sharing jobs correct: a job is shared when no preset changes it or a job it depe
 
 - `run()` and the code it calls must not look at the variant itself, only at the parameters;
 - input functions, and parameters given as functions of the wildcards, must not look at it at
-  all: a different input per variant is a `switch()` on a parameter.
+  all: a different input per variant is a `switch_param()` on a parameter.
 
 snakeplusplus cannot check this. To record which presets a result was made with, e.g. in a
 package of results, use `job.presets` in `run()`: the presets that the job carries, with their
@@ -129,7 +129,7 @@ settings as in the config, or `{}` for the base variant.
 | a value that the parameter cannot have | `presets.legacy: Slant.route='legcy' is not valid: …` |
 | a variant with a preset that does not exist | `configure(): variant 'legasy': legasy is not a preset; the presets are: ss3t, legacy` |
 | two presets of a variant that set the same parameter differently | `variant ss3t+fine: the presets ss3t, fine set tckgen.cutoff to different values (ss3t: 0.06, fine: 0.04)` |
-| a value of a switched parameter without a case | `Slant.t1w: switch('route', ...): no case for route='preprocessed'. Add them, …` |
+| a value of a switched parameter without a case (and no `.otherwise()`) | `Slant.t1w: Slant.switch_param('route'): no case for route='preprocessed'. Add them, …` |
 
 ## Reruns
 

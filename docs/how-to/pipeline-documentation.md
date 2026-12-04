@@ -20,7 +20,7 @@ folder), and a pipeline that does not load gives no diagram.
 
 - **The diagram**: a box per rule with its class and wildcards; arrows for connections, labelled
   with the output; a circle for each loop, with the wildcards it runs over; checkpoints and
-  targets in their own shapes; a dashed arrow for each case of a [switch](../concepts/connecting.md#connections-chosen-per-job-switch).
+  targets in their own shapes; a dashed arrow for each case of a [switch](../concepts/connecting.md#connections-chosen-per-job-switch_param).
 - **A card per rule**: its description, the log and result folders, the connected inputs, the
   parameters set in the pipeline, and a table of all wildcards, inputs, outputs and parameters with
   their types, defaults and descriptions.

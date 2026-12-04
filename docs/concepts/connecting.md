@@ -118,17 +118,18 @@ the file for a key value, the receiving job fails (or gets a `JobError`, if its 
 Split did not produce 'tracts' for hemi=X (it made: L, R; log-file: logs/sub-01_split.log)
 ```
 
-## Connections chosen per job: `switch()`
+## Connections chosen per job: `switch_param()`
 
-A rule's `switch()` chooses a connection for one of its inputs per job, by its own parameter or
-wildcard. Since it names the rule, the rule is created first, and connected in a second
-statement. By a parameter, e.g. a preprocessing route, which a [preset](../how-to/variants.md)
-can set per pipeline variant:
+A rule's `switch_param()` chooses a connection for one of its inputs per job, by its own
+parameter: a `.case()` per value, and optionally `.otherwise()` for all other values. Since it
+names the rule, the rule is created first, and connected in a second statement. E.g. a
+preprocessing route, which a [preset](../how-to/variants.md) can set per pipeline variant:
 
 ```python
 slant = Slant()
-slant.set_input(t1w=slant.switch('route', {'qsiprep': qsiprep.get_output('t1w'),
-                                           'legacy': t1_resample.get_output('t1w')}))
+slant.set_input(t1w=slant.switch_param('route')
+                    .case('qsiprep', qsiprep.get_output('t1w'))
+                    .case('legacy', t1_resample.get_output('t1w')))
 ```
 
 Or an input that is only needed for an alternative method that takes long to compute:
@@ -141,40 +142,42 @@ class Fit(SnakeRule):
         extra: Path | None = None
 
 fit = Fit()
-fit.set_input(extra=fit.switch('use_alt', {True: expensive.get_output('x')}))
+fit.set_input(extra=fit.switch_param('use_alt').case(True, expensive.get_output('x')))
 ```
 
 Each job depends only on the case it uses: for a job whose `use_alt` is not `True`, the
 `expensive` job is not run, and `input.extra` is `None`. A parameter's value is the job's final
 one: from a preset, the constructor, the config or the default. Changing it reruns the job, as
-any parameter change does. By a wildcard, e.g. `fod.switch('hemi', {'L': …, 'R': …})`, the case
-follows the job's wildcard value. Another rule's switch is refused: only this rule's jobs have
-its parameters and wildcards.
+any parameter change does. A case of `None`, or `.otherwise(None)`, means no input for those
+jobs; the input must then admit `None`.
+
+`switch_wildcard()` chooses by a wildcard of the rule instead, e.g. per hemisphere:
+`fod.switch_wildcard('hemi').case('L', left.get_output('mask')).case('R', right.get_output('mask'))`.
+Another rule's switch is refused: only this rule's jobs have its parameters and wildcards.
 
 When the Snakefile is loaded, snakeplusplus checks:
 
-- that the name is a wildcard or a parameter of the receiving rule;
+- that the parameter or wildcard exists, and that the switch belongs to the rule it is an input of;
+- that the cases are unique, and that `.otherwise()` comes last;
 - the type of every case against the input, as for any connection;
-- that every value that can occur has a case, unless the input admits `None`, which a value
-  without a case then gets. This is checked for a `bool` parameter (`True`, `False`) and a
-  parameter of type `Literal[...]`, for the values that this configuration can give it: its
-  value in each variant of the config, from the presets, or else from the constructor, the
-  config's `params:` or the default. A value that every variant overrides needs no case. A case
-  for a value the parameter cannot have at all is always an error. A wildcard's values are not
-  known in advance, so they are not checked:
+- for a `bool` parameter (`True`, `False`) or one of type `Literal[...]`: that every case is a
+  value it can have; and, without `.otherwise()`, that every value it can have in this
+  configuration has a case, unless the input admits `None`, which a value without a case then
+  gets. The values in this configuration are the parameter's value in each variant of the
+  config, from the presets, or else from the constructor, the config's `params:` or the
+  default; a value that every variant overrides needs no case. A wildcard's values are not
+  known in advance, so they are not checked.
 
 ```
-TypeError: Slant.t1w: switch('route', ...): no case for route='legacy'. Add them, or annotate
-Slant.t1w as optional to get None for them
+TypeError: Slant.t1w: Slant.switch_param('route'): no case for route='legacy'. Add them, or
+annotate Slant.t1w as optional to get None for them
 ```
 
-The cases are a dict, so that any value can be a case: `True`, a number, or a name with a dash.
-In the diagram, each case is a dashed arrow, labelled with its value.
-
-`when()` on a connection is an older form, kept for compatibility:
-`expensive.get_output('x').when(use_alt=True)` is `fit.switch('use_alt', {True: expensive.get_output('x')})`.
-Snakemake's own `branch()` chooses only when the job runs; given to `set_input()`, it is refused
-with a pointer to `switch()`.
+With `.otherwise()`, every value is covered by definition: a value added later, e.g. a third
+route, then takes the `.otherwise()` connection without a word. In the diagram, each case is a
+dashed arrow, labelled with its value, and `otherwise` for the rest. Snakemake's own `branch()`
+chooses only when the job runs; given to `set_input()`, it is refused with a pointer to
+`switch_param()`.
 
 ## Loops over a parameter: `get_param()`
 

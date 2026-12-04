@@ -709,22 +709,46 @@ class SnakeRule:
         return ParamPromise(self, name)
 
 
-    def switch(self, name, cases=None, **keywords):
-        """A connection for an input of this rule that depends on its wildcard or parameter `name`:
-        for each job, the case for its value. A value without a case gives None, if the input
-        admits it. E.g.
+    def switch_param(self, name):
+        """A connection for an input of this rule, chosen per job by its parameter `name`, with
+        a case per value, and optionally a connection for all other values, e.g.
 
-            slant = Slant()
-            slant.set_input(t1w=slant.switch('route', {'qsiprep': qsiprep.get_output('t1w'),
-                                                       'legacy': t1_resample.get_output('t1w')}))
+            fit = Fit()
+            fit.set_input(model=fit.switch_param('method')
+                              .case('fast', fast.get_output('model'))
+                              .case('slow', slow.get_output('model'))
+                              .otherwise(default.get_output('model')))
 
-        Checked when the Snakefile is loaded: `name` must be a wildcard or a parameter of this
-        rule, every case must fit the input's type, and every value that a `bool` or `Literal`
-        parameter can have in this configuration (see presets and variants in `configure()`)
-        needs a case, unless the input admits None. Each job depends only on the case it uses.
+        A case of None, or `.otherwise(None)`, means no input for those jobs, if the input admits
+        None. Checked when the Snakefile is loaded: every case must fit the input's type and be a
+        value the parameter can have; and without otherwise(), every value that a `bool` or
+        `Literal` parameter can have in this configuration (see presets and variants in
+        `configure()`) needs a case, unless the input admits None. Each job depends only on the
+        case it uses: Snakemake does not run the others for it.
         """
-        _check_switch_args(name, cases, keywords)
-        return Switch(name, cases, _owner=self)
+        fields = self.ParamModel.model_fields
+        if name not in fields:
+            hint = f"; {name} is a wildcard: switch_wildcard({name!r})" if name in self._wildcard_names() else ''
+            raise TypeError(f"{type(self).__name__}.switch_param({name!r}): it has no such parameter; its parameters "
+                            f"are: {', '.join(fields) or 'none'}{hint}")
+        return SwitchPromise(self, name, 'param')
+
+
+    def switch_wildcard(self, name):
+        """A connection for an input of this rule, chosen per job by its wildcard `name`, e.g.
+        `fod.switch_wildcard('hemi').case('L', left.get_output('mask')).case('R', right.get_output('mask'))`;
+        see switch_param(). A wildcard's values are not known in advance, so a value without a
+        case is only found when its job runs (it gets None if the input admits it)."""
+        names = [w for w in self._wildcard_names() if w != PRESETS]
+        if name not in names:
+            hint = ''
+            if name == PRESETS:
+                hint = '; variants differ in parameters: switch_param() on a parameter that a preset sets'
+            elif name in self.ParamModel.model_fields:
+                hint = f"; {name} is a parameter: switch_param({name!r})"
+            raise TypeError(f"{type(self).__name__}.switch_wildcard({name!r}): it has no such wildcard; its "
+                            f"wildcards are: {', '.join(names) or 'none'}{hint}")
+        return SwitchPromise(self, name, 'wildcard')
 
 
     def _check_param_loops(self):
@@ -848,7 +872,7 @@ class SnakeRule:
                         f"for it, so such a loop can only be an input of that rule")
                 self.__dict__.setdefault('_param_loops', []).append((key, wildcard, promise))
 
-            if isinstance(value, Switch):
+            if isinstance(value, SwitchPromise):
                 inputs[key] = self._connect_switch(key, value, expected_type)
             elif isinstance(value, OutputPromise):
                 inputs[key] = self._connect_promise(key, value, expected_type)
@@ -856,8 +880,8 @@ class SnakeRule:
                 raise TypeError(
                     f"{type(self).__name__}.{key}: this is Snakemake's {_is_snakemake_helper(value)}(), whose choice "
                     f"is only known when the job runs. For a connection chosen by a wildcard or a parameter, "
-                    f"checked when the Snakefile is loaded, use this rule's switch(), e.g. "
-                    f"rule.switch('route', {{'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')}})")
+                    f"checked when the Snakefile is loaded, use this rule's switch_param() or switch_wildcard(), e.g. "
+                    f"rule.switch_param('route').case('qsiprep', qsiprep.get_output('t1w')).case('legacy', legacy.get_output('t1w'))")
             elif _is_input_function(value):
                 # input function, its result is only known at run time
                 pass
@@ -886,8 +910,6 @@ class SnakeRule:
         """A connection to another rule's output, as seen by this rule, checked: wildcards, keys,
         and the type of the output against that of the input."""
         value = value._for_receiver(self._wildcard_names())
-        if value.condition:
-            self._check_condition(key, value.condition, expected_type)
         self._check_wildcards_provided(key, value)
         unknown = value.key_wildcards - set(self._wildcard_names())
         if unknown:
@@ -905,43 +927,37 @@ class SnakeRule:
 
 
     def _connect_switch(self, key, switch_, expected_type):
-        """A connection chosen per job by a wildcard or a parameter of this rule, checked: the
-        name, the type of every case, and that every value that can occur has a case, unless
-        the input admits None."""
+        """A connection chosen per job by a parameter or a wildcard of this rule, checked: whose it
+        is, the type of every case, the values of a parameter, and that every value that can occur
+        has a case, unless there is otherwise() or the input admits None."""
         cls, name = type(self).__name__, switch_.name
-        where = f"{cls}.{key}: switch({name!r}, ...)"
-        if switch_._owner is not None and switch_._owner is not self:
-            raise TypeError(f"{where}: this is {type(switch_._owner).__name__}'s switch(), on its own {name}; "
-                            f"an input of {cls} needs {cls}'s: rule.switch({name!r}, ...) on the rule that "
-                            f"receives it")
-        is_wildcard = name in self._wildcard_names()
-        fields = self.ParamModel.model_fields
-        if is_wildcard and name in fields:
-            raise TypeError(f"{where}: {name} is both a wildcard and a parameter of {cls}")
-        if not is_wildcard and name not in fields:
-            raise TypeError(f"{where}: {name} is neither a wildcard nor a parameter of {cls}; its wildcards are: "
-                            f"{', '.join(self._wildcard_names()) or 'none'}; its parameters: {', '.join(fields) or 'none'}")
+        where = f"{cls}.{key}: {switch_!r}"
+        if switch_._owner is not self:
+            raise TypeError(f"{where}: this switch is on {type(switch_._owner).__name__}'s {name}; an input of "
+                            f"{cls} can only switch on its own: rule.switch_{switch_.kind}({name!r}) of the rule "
+                            f"that receives it")
+        if not switch_.cases and not switch_.has_default:
+            raise TypeError(f"{where} has no cases; add them with .case(value, connection)")
         optional = is_assignable(type(None), expected_type)
-        cases = {}
-        for value, case in switch_.cases.items():
-            if is_wildcard:
-                value = str(value)
+
+        def connect(label, case):
             if case is None:
                 if not optional:
-                    raise TypeError(f"{where}: the case {value!r} is None, but {cls}.{key} does not admit None; "
-                                    f"annotate it as optional, e.g. `{key}: {_short_type_name(expected_type)} | None = None`")
-            else:
-                if isinstance(case, (SnakeRule, LoopPromise)):
-                    case = case.get_output()
-                if not isinstance(case, OutputPromise):
-                    raise TypeError(f"{where}: the case {value!r} must be a connection, e.g. rule.get_output('x'), "
-                                    f"or None; got {case!r}")
-                case = self._connect_promise(key, case, expected_type)
-            cases[value] = case
-        # the values that can occur, if they are known
+                    raise TypeError(f"{where}: {label} is None, but {cls}.{key} does not admit None; annotate it "
+                                    f"as optional, e.g. `{key}: {_short_type_name(expected_type)} | None = None`")
+                return None
+            if isinstance(case, (SnakeRule, LoopPromise)):
+                case = case.get_output()
+            if not isinstance(case, OutputPromise):
+                raise TypeError(f"{where}: {label} must be a connection, e.g. rule.get_output('x'), or None; "
+                                f"got {case!r}")
+            return self._connect_promise(key, case, expected_type)
+        cases = {(str(v) if switch_._is_wildcard else v): connect(f"the case {v!r}", c) for v, c in switch_.cases.items()}
+        default = connect("otherwise()", switch_.default) if switch_.has_default else _NO_DEFAULT
+        # a parameter's values, if they are known: every case must be one of them
         possible = None
-        if not is_wildcard:  # a wildcard's values are not known in advance
-            annotation = fields[name].annotation
+        if not switch_._is_wildcard:
+            annotation = self.ParamModel.model_fields[name].annotation
             if annotation is bool:
                 possible = [True, False]
             elif typing.get_origin(annotation) is typing.Literal:
@@ -955,16 +971,11 @@ class SnakeRule:
                         raise TypeError(f"{where}: {name} cannot be {v!r}; its values are: "
                                         f"{', '.join(map(repr, possible))}") from None
                 cases = validated
-        if possible is not None:
-            impossible = [v for v in cases if v not in possible]
-            if impossible:
-                raise TypeError(f"{where}: {name} cannot be {', '.join(map(repr, impossible))}; "
-                                f"its values are: {', '.join(map(repr, possible))}")
-            missing = [v for v in possible if v not in cases]
-            if missing and not optional:
-                # checked in build(), against the values the config can give the parameter
-                self.__dict__.setdefault('_param_switches', []).append((key, name, cases, where))
-        return Switch(name, cases, _is_wildcard=is_wildcard, _optional=optional)
+                missing = [v for v in possible if v not in cases]
+                if missing and not optional and default is _NO_DEFAULT:
+                    # checked in build(), against the values the config can give the parameter
+                    self.__dict__.setdefault('_param_switches', []).append((key, name, cases, where))
+        return SwitchPromise(self, name, switch_.kind, cases, default, _optional=optional)
 
 
     def _possible_values(self, name):
@@ -1034,55 +1045,13 @@ class SnakeRule:
                 pass
         if value in switch_.cases:
             return switch_.cases[value]
+        if switch_.has_default:
+            return switch_.default
         if switch_._optional:
             return None
-        raise JobError(f"{type(self).__name__}: switch({switch_.name!r}, ...) has no case for "
+        raise JobError(f"{type(self).__name__}: {switch_!r} has no case for "
                        f"{switch_.name}={value!r}; its cases are: {', '.join(map(repr, switch_.cases))}")
 
-
-    def _check_condition(self, key, condition, expected_type):
-        """A connection made with when(): its parameters must be parameters of this rule, with
-        valid values, and the input must admit None, which it gets when the condition fails."""
-        from pydantic import ValidationError
-        cls = type(self).__name__
-        fields = self.ParamModel.model_fields
-        unknown = [p for p in condition if p not in fields]
-        if unknown:
-            raise TypeError(f"{cls}.{key}: when({', '.join(unknown)}=...) is not a parameter of {cls}; "
-                            f"its parameters are: {', '.join(fields) or 'none'}")
-        for name, value in condition.items():
-            try:
-                TypeAdapter(fields[name].annotation).validate_python(value)
-            except ValidationError as e:
-                raise TypeError(f"{cls}.{key}: when({name}={value!r}) is not a valid value for "
-                                f"parameter {name!r}: {e.errors()[0]['msg']}") from None
-        if not is_assignable(type(None), expected_type):
-            raise TypeError(f"{cls}.{key} is connected with when(), so it is None when the condition "
-                            f"does not hold; annotate it as optional, e.g. "
-                            f"`{key}: {_short_type_name(expected_type)} | None = None`")
-
-
-    def _condition_holds(self, promise, wildcards, params=None):
-        """Whether a connection made with when() applies to a job: `params` are the job's resolved
-        parameters (in the job itself), or else the rule's, where a function is called with the
-        wildcards."""
-        if not promise.condition:
-            return True
-        fields = self.ParamModel.model_fields
-        for name, wanted in promise.condition.items():
-            if params is not None:
-                value = params.get(name)
-            else:
-                value = self._snake_params.get(name)
-                if callable(value):
-                    value = value(wildcards)
-            adapter = TypeAdapter(fields[name].annotation)
-            try:
-                if adapter.validate_python(value) != adapter.validate_python(wanted):
-                    return False
-            except Exception:
-                return False
-        return True
 
 
     def _check_wildcards_provided(self, key, promise):
@@ -1364,10 +1333,8 @@ class SnakeRule:
                     job.result._loop_outputs[key] = LoopOutput(job.result, key, pattern, keys)
             job_inputs = {key: _dynamic(val, wildcards) for key, val in self.inputs.items()}
             for key, val in job_inputs.items():
-                if isinstance(val, Switch):
+                if isinstance(val, SwitchPromise):
                     val = job_inputs[key] = self._switch_case(val, wildcards, dict(raw_params.items()))
-                if isinstance(val, OutputPromise) and not self._condition_holds(val, wildcards, dict(raw_params.items())):
-                    job_inputs[key] = None  # connected with when(), and its condition does not hold
             missing = [f"  {key}: {f}" for key, val in job_inputs.items()
                        for f in _file_inputs(val, wildcards) if not op.exists(f)]
             if missing:
@@ -1722,7 +1689,7 @@ class SnakeRule:
                 # file names: only those that exist are given to Snakemake, which would otherwise
                 # stop the whole run; the job itself fails with a clear message (see _run_job)
                 paths.append(lambda wildcards, key=key, val=val: self._existing_files(key, val, wildcards))
-            elif isinstance(val, Switch):
+            elif isinstance(val, SwitchPromise):
                 # only the case that the job's wildcard or parameter chooses
                 def switch_paths(wildcards, s=val):
                     try:
@@ -1732,11 +1699,8 @@ class SnakeRule:
                     return _promise_stamps(case, wildcards) if case is not None else []
                 paths.append(snake_checkpoint_magic(switch_paths))
             elif isinstance(val, OutputPromise):
-                # input via a SnakeRule or a loop over a SnakeRule; account for checkpoints here.
-                # A connection made with when() is left out for jobs whose parameters do not match.
-                paths.append(snake_checkpoint_magic(
-                    lambda wildcards, p=val: _promise_stamps(p, wildcards)
-                    if self._condition_holds(p, wildcards) else []))
+                # input via a SnakeRule or a loop over a SnakeRule; account for checkpoints here
+                paths.append(snake_checkpoint_magic(lambda wildcards, p=val: _promise_stamps(p, wildcards)))
             elif _is_input_function(val):
                 # input function that returns paths, or a connection to another rule
                 def paths_of(wildcards, fn=val, key=key):
@@ -1797,7 +1761,6 @@ class SnakeRule:
         `wildcards`. Only files matching this rule's own log file pattern are looked at. The stamps
         also find jobs whose log file was deleted, so that they are run again."""
         template = self._log_template()
-        names = re.findall(r'\{(\w+)\}', template)
         regex, pos, seen = '', 0, set()
         for m in re.finditer(r'\{(\w+)\}', template):
             name = m.group(1)
@@ -1861,25 +1824,47 @@ class SnakeRule:
         )
 
 
-class Switch:
-    """A connection chosen per job, see `SnakeRule.switch()`."""
-    def __init__(self, name, cases, _is_wildcard=None, _optional=None, _owner=None):
+_NO_DEFAULT = object()
+
+
+class SwitchPromise:
+    """A connection chosen per job by a parameter or a wildcard of a rule, as `rule.switch_param()`
+    and `rule.switch_wildcard()` start it, with a connection per value: `.case(value,
+    connection)`, and optionally `.otherwise(connection)` for all other values. Each method
+    returns a new SwitchPromise; it is checked when it is given to the rule's `set_input()`."""
+    def __init__(self, owner, name, kind, cases=None, default=_NO_DEFAULT, _optional=None):
+        self._owner = owner      # the rule whose parameter or wildcard it is
         self.name = name
-        self.cases = dict(cases)
-        self._is_wildcard = _is_wildcard
+        self.kind = kind         # 'param' or 'wildcard'
+        self.cases = dict(cases or {})
+        self.default = default   # the connection for other values, see otherwise()
         self._optional = _optional
-        self._owner = _owner  # the rule whose switch() made it
+
+    @property
+    def _is_wildcard(self):
+        return self.kind == 'wildcard'
+
+    @property
+    def has_default(self):
+        return self.default is not _NO_DEFAULT
+
+    def case(self, value, connection):
+        """The connection for jobs whose parameter or wildcard has this value; None for no input."""
+        if self.has_default:
+            raise TypeError(f"{self!r}.case({value!r}, ...) after otherwise(): it would never be used; "
+                            f"put otherwise() last")
+        if value in self.cases:
+            raise TypeError(f"{self!r}: a second case for {value!r}")
+        return SwitchPromise(self._owner, self.name, self.kind, {**self.cases, value: connection})
+
+    def otherwise(self, connection):
+        """The connection for all values without a case; None for no input."""
+        if self.has_default:
+            raise TypeError(f"{self!r}: otherwise() twice")
+        return SwitchPromise(self._owner, self.name, self.kind, self.cases, connection)
 
     def __repr__(self):
-        return f"switch({self.name!r}, {{{', '.join(f'{v!r}: ...' for v in self.cases)}}})"
-
-
-def _check_switch_args(name, cases, keywords):
-    if not isinstance(name, str) or not name:
-        raise TypeError(f"switch() takes the name of a wildcard or a parameter, then the cases; got {name!r}")
-    if keywords or not isinstance(cases, dict) or not cases:
-        raise TypeError(f"switch({name!r}, ...) takes the cases as a dict, value -> connection, e.g. "
-                        f"switch({name!r}, {{'a': rule_a.get_output('x'), 'b': rule_b.get_output('x')}})")
+        return f"{type(self._owner).__name__}.switch_{self.kind}({self.name!r})"
 
 
 class ParamPromise:
@@ -1905,8 +1890,8 @@ class ParamPromise:
 
 def _param_promises(value):
     """The ParamPromises in the loops of a connection, also in the cases of a switch."""
-    if isinstance(value, Switch):
-        for case in value.cases.values():
+    if isinstance(value, SwitchPromise):
+        for case in list(value.cases.values()) + ([value.default] if value.has_default else []):
             yield from _param_promises(case)
         return
     if isinstance(value, OutputPromise):
@@ -1931,12 +1916,10 @@ def _is_snakemake_helper(value):
 class OutputPromise:
     """A connection to an output of a rule or loop, as `get_output()` returns it, to pass to
     `set_input()` of another rule. It only describes the connection; the value is read per job."""
-    def __init__(self, rule_or_loop, key=None, parser=None, select=(), condition=None):
+    def __init__(self, rule_or_loop, key=None, parser=None, select=()):
         self.rule_or_loop = rule_or_loop
         self.key = key
         self.parser = parser
-        # parameter values of the receiving rule for which this connection is made, see when()
-        self.condition = dict(condition or {})
         # keys of an output with several files that the receiving job's wildcards fill in, e.g.
         # ('hemi',) for 'tract_{hemi}.tck' connected to a rule with wildcard {hemi}
         self.select = tuple(select)
@@ -1999,20 +1982,7 @@ class OutputPromise:
         if _loop_output_annotation(field.annotation)[0] is None:
             return self
         select = [k for k in _loop_output_keys(type(self._rule()), field) if k in wildcard_names]
-        return OutputPromise(self.rule_or_loop, self.key, self.parser, select, self.condition) if select else self
-
-    def when(self, **params):
-        """Make this connection only for jobs whose parameters have these values, e.g.
-        `expensive.get_output('x').when(use_alt=True)`. Otherwise the upstream job is not run and the
-        input is None, so it must be annotated as optional, e.g. `Path | None`. The parameters are
-        those of the receiving rule; this is checked in its set_input().
-
-        Kept for compatibility: the receiving rule's `switch()` is preferred, which also chooses by
-        wildcard, and between several connections. `x.when(use_alt=True)` is
-        `fit.switch('use_alt', {True: x})`."""
-        if not params:
-            raise TypeError("when() needs at least one parameter, e.g. when(use_alt=True)")
-        return OutputPromise(self.rule_or_loop, self.key, self.parser, self.select, {**self.condition, **params})
+        return OutputPromise(self.rule_or_loop, self.key, self.parser, select) if select else self
 
     def _key_for(self, wildcards):
         """The output name for one job: a key pattern filled in with the wildcards of that job."""
@@ -2864,11 +2834,8 @@ class PipelineBuilder:
             try:
                 if _is_input_function(val):
                     val = _dynamic(val, wildcards)
-                if isinstance(val, Switch):
+                if isinstance(val, SwitchPromise):
                     val = rule._switch_case(val, wildcards)
-                if isinstance(val, OutputPromise) and val.condition is not None \
-                        and not rule._condition_holds(val, wildcards):
-                    continue
                 if not isinstance(val, OutputPromise):
                     continue
                 source = val.rule_or_loop
@@ -3049,20 +3016,13 @@ class PipelineBuilder:
                     val = _dynamic(val, _Wildcards(wildcards))
                 except Exception:
                     continue  # e.g. depends on a checkpoint that has not run yet
-            if isinstance(val, Switch):
+            if isinstance(val, SwitchPromise):
                 try:
                     val = rule._switch_case(val, _Wildcards(wildcards))
                 except Exception:
                     val = None  # no case: the job will fail, and does not wait for any job
             if not isinstance(val, OutputPromise):
                 continue
-            try:
-                # parameters given as a function expect wildcards with attribute access
-                used = rule._condition_holds(val, _Wildcards(wildcards))
-            except Exception:
-                used = True  # cannot tell yet: count the connection, to be on the safe side
-            if not used:
-                continue  # connected with when(), and not used by this job
             source = val.rule_or_loop
             if isinstance(source, LoopPromise):
                 try:

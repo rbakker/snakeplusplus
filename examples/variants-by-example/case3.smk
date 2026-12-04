@@ -23,7 +23,9 @@ a = A()
 b = B().set_input(x=a.get_output('x'))
 c = C()
 d = D()
-d.set_input(x=d.switch('route', {'ab': b.get_output('x'), 'c': c.get_output('x')}))
+d.set_input(x=d.switch_param('route')
+                .case('ab', b.get_output('x'))
+                .case('c', c.get_output('x')))
 everything = target(d)
 # --8<-- [end:pipeline]
 

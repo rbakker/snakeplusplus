@@ -67,7 +67,7 @@ A preset `strong` sets `D`'s strength, and the variants are the base variant and
 
 ## Case 3: compare two routes
 
-A preset `route_c` sets the parameter that `D`'s `switch()` chooses its input by:
+A preset `route_c` sets the parameter that `D`'s `switch_param()` chooses its input by:
 
 ```python
 --8<-- "examples/variants-by-example/case3.smk:pipeline"
@@ -120,7 +120,7 @@ variants](variants.md#comparing-the-variants).
 ## Rules of thumb
 
 - **Different parameters:** a preset that sets them, per rule class or per rule.
-- **Different rules:** a parameter that a `switch()` chooses by, set by a preset.
+- **Different rules:** a parameter that a `switch_param()` chooses by, set by a preset.
 - **Variants to run:** a list of presets and combinations of presets; `[]` for the base variant.
 - **A variant differs only in parameters:** `run()` and input functions must not look at which
   variant a job belongs to; record it with `job.presets`.

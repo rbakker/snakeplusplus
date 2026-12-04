@@ -8,11 +8,15 @@ Everything that `from snakeplusplus import *` provides. `Field` and `Json` are p
 
 ::: snakeplusplus.SnakeRule
     options:
-      members: [__init__, set_input, get_output, get_param, switch, foreach, foreach_variant, where, reuse_from, run, log_path, result_path, describe]
+      members: [__init__, set_input, get_output, get_param, switch_param, switch_wildcard, foreach, foreach_variant, where, reuse_from, run, log_path, result_path, describe]
 
 ::: snakeplusplus.SnakeCheckpoint
     options:
       members: false
+
+::: snakeplusplus.SwitchPromise
+    options:
+      members: [case, otherwise]
 
 ::: snakeplusplus.OutputPromise
     options:

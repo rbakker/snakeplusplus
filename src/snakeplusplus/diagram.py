@@ -9,6 +9,7 @@ The default output is <Snakefile name>-diagram.html in the pipeline folder: the 
 Snakefile, or the folder above it if that is called `workflow`. The Snakefile is only parsed with
 the Snakemake API; nothing is run.
 """
+import re
 import argparse
 import html
 import os
@@ -18,7 +19,7 @@ from pathlib import Path
 from pydantic_core import PydanticUndefined
 
 import snakeplusplus
-from snakeplusplus import SnakeRule, TargetRule, LoopPromise, OutputPromise, Switch, _is_incomplete_checkpoint, _is_input_function, _short_type_name
+from snakeplusplus import SnakeRule, TargetRule, LoopPromise, OutputPromise, SwitchPromise, _is_incomplete_checkpoint, _is_input_function, _short_type_name
 
 
 def load_pipeline(snakefile, config=None, configfiles=None, workdir=None):
@@ -120,10 +121,12 @@ def mermaid_graph(rules):
 
         connections = []
         for key, val in rule.inputs.items():
-            if isinstance(val, Switch):
-                # one dashed arrow per case, labelled with its value
-                connections += [(key, case, f'{val.name}={value!r}') for value, case in val.cases.items()
+            if isinstance(val, SwitchPromise):
+                # one dashed arrow per case, labelled with its value, and one for otherwise()
+                connections += [(key, case, f'if {val.name}={value!r}') for value, case in val.cases.items()
                                 if isinstance(case, OutputPromise)]
+                if val.has_default and isinstance(val.default, OutputPromise):
+                    connections.append((key, val.default, 'otherwise'))
             elif isinstance(val, OutputPromise):
                 connections.append((key, val, None))
         for key, val, case_label in connections:
@@ -134,16 +137,14 @@ def mermaid_graph(rules):
                 continue  # rule not assigned to a variable in the Snakefile
             source_id = ids[id(source)]
             if loop and case_label:
-                key = f'{key}_{case_label}'
+                key = f'{key}_' + re.sub(r'\W+', '_', case_label)  # part of a node id
             edge_label = val.key or (key if not key.startswith('_') and not loop else '')
             if val.parser is not None:
                 edge_label += f' ⟶ {getattr(val.parser, "__name__", "parser")}()'
-            if val.condition:
-                edge_label += ' if ' + ', '.join(f'{k}={v!r}' for k, v in val.condition.items())
             if case_label:
-                edge_label += f' if {case_label}'
+                edge_label += f' {case_label}'
             edge = f'|"{_esc(edge_label)}"|' if edge_label else ''
-            arrow = '-.->' if val.condition or case_label else '-->'
+            arrow = '-.->' if case_label else '-->'
             if loop:
                 agg_id = f'agg_{node_id}_{key}'
                 wc, count, checkpoint = _loop_label(loop)
@@ -178,12 +179,12 @@ def _connection(val):
             text += f".{val.key}"
         if val.parser is not None:
             text += f" → {getattr(val.parser, '__name__', 'parser')}()"
-        if val.condition:
-            text += ' if ' + ', '.join(f'{k}={v!r}' for k, v in val.condition.items())
         return text
-    if isinstance(val, Switch):
-        return f"switch({val.name!r}): " + '; '.join(
-            f"{value!r} → {_connection(case) if case is not None else 'None'}" for value, case in val.cases.items())
+    if isinstance(val, SwitchPromise):
+        parts = [f"{value!r} → {_connection(case) if case is not None else 'None'}" for value, case in val.cases.items()]
+        if val.has_default:
+            parts.append(f"otherwise → {_connection(val.default) if val.default is not None else 'None'}")
+        return f"switch_{val.kind}({val.name!r}): " + '; '.join(parts)
     if _is_input_function(val):
         return f"function {getattr(val, '__name__', '')}(wildcards)"
     return str(val)
@@ -223,7 +224,8 @@ def rules_for(builder, target):
     for rule, _ in list(jobs.values()):
         vals = []
         for val in rule.inputs.values():
-            vals += list(val.cases.values()) if isinstance(val, Switch) else [val]
+            vals += (list(val.cases.values()) + ([val.default] if val.has_default else [])
+                     if isinstance(val, SwitchPromise) else [val])
         for val in vals:
             loop = val.rule_or_loop if isinstance(val, OutputPromise) else val
             for level in getattr(loop, 'levels', []):
