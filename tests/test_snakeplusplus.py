@@ -979,6 +979,38 @@ def test_reuse_from(tmp_path):
     assert "Note: job sub-02_prep is not reused" in p.stderr and 'because it has not completed there' in p.stderr
 
 
+def test_reuse_from_with_presets(tmp_path):
+    old, new = tmp_path / 'old', tmp_path / 'new'
+    for folder in (old, new):
+        folder.mkdir()
+        (folder / 'prep_rule.py').write_text(REUSE_RULE)
+    with_presets = lambda snakefile: snakefile.replace(
+        "config.get('params'))", "config.get('params'), presets=config.get('presets'), variants=config.get('variants'))")
+    (old / 'Snakefile').write_text(with_presets(REUSE_OLD))
+    (new / 'Snakefile').write_text(with_presets(REUSE_NEW.replace('OLD', repr(str(old)))))
+
+    def run(cwd, config, *args):
+        (cwd / 'config.yaml').write_text(config)
+        p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '--configfile', 'config.yaml', *args],
+                           capture_output=True, text=True, cwd=cwd)
+        return p, sorted(jobs_run(p))
+    # the other pipeline: the base variant, and a preset that it calls 'fine'
+    p, _ = run(old, 'presets:\n  fine: {Prep: {resolution: 1.25}}\nvariants: [[], fine]\n')
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (old / 'results/sub-01/prep(fine)/dwi.txt').read_text() == '01 1.25'
+    # here, the same parameters under another name: reused; a preset that does not change Prep:
+    # its jobs are the base variant's, reused too; other parameters: they run here
+    p, jobs = run(new, 'presets:\n  hires: {Prep: {resolution: 1.25}}\n  coarse: {Prep: {resolution: 3.0}}\n'
+                       'variants: [[], hires, coarse]\n')
+    assert p.returncode == 0, p.stdout + p.stderr
+    # here: the 'coarse' jobs of subjects 01-03, and subject 03 (not there) for the base and 'hires'
+    assert jobs.count('prep') == 5
+    assert 'Note: job sub-01_prep(coarse) is not reused' in p.stderr and 'resolution 2.0 there, 3.0 here' in p.stderr
+    assert 'sub-01_prep(hires) is not reused' not in p.stderr and 'sub-01_prep is not reused' not in p.stderr
+    assert (new / 'results/sub-01/fod(hires)/fod.txt').read_text() == f'{old}/results/sub-01/prep(fine)/dwi.txt: 01 1.25'
+    assert (new / 'results/sub-01/fod/fod.txt').read_text() == f'{old}/results/sub-01/prep/dwi.txt: 01 2.0'
+
+
 def test_reuse_from_is_checked(tmp_path):
     old, new = tmp_path / 'old', tmp_path / 'new'
     for folder in (old, new):

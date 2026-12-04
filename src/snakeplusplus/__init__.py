@@ -704,8 +704,9 @@ class SnakeRule:
 
         `folder` is the other pipeline's working directory, `logs` its log folder (relative to
         `folder`, or absolute). Its jobs of the same class are found from their log files, and a
-        job of this rule takes the results of the job there with the same wildcards, if that job
-        completed (a `.log` file) with the same parameters. Otherwise the job runs here, as usual,
+        job of this rule takes the results of a job there with the same wildcards, if that job
+        completed (a `.log` file) with the same parameters. With presets, the presets' names do not
+        count, here or there: a job there with the same data wildcards and parameters is reused. Otherwise the job runs here, as usual,
         with a line in the console that says why. `instance` is the rule's name in the other
         pipeline, needed only if it has several rules of this class.
 
@@ -2557,12 +2558,18 @@ class _Reuse:
                                     f"pipeline's working directory, and its log folder with logs=... if it is "
                                     f"not 'logs'")
         self._where = where
-        self._jobs = None       # {wildcards as a sorted tuple: (log file, header)}, read when first needed
+        self._jobs = None       # {data wildcards as a sorted tuple: [(log file, header)]}, read when needed
         self._decided = {}      # {wildcards as a sorted tuple: log file or None}
+
+    @staticmethod
+    def _data_key(wildcards):
+        """A job's wildcards without its presets: the presets' names belong to each pipeline, so jobs
+        are matched on their data wildcards, and then on their parameters."""
+        return tuple(sorted((k, str(v)) for k, v in wildcards.items() if k != PRESETS))
 
     def _scan(self):
         cls = type(self.rule).__name__
-        found = {}  # rule name -> {key: (log, header)}
+        found = {}  # rule name -> {key: [(log, header)]}
         for root, dirs, files in os.walk(self.logs):
             for name in files:
                 if not name.endswith('.log'):
@@ -2573,13 +2580,13 @@ class _Reuse:
                     continue
                 if self.instance is not None and header['rule'] != self.instance:
                     continue
-                key = tuple(sorted(header['wildcards'].items()))
-                found.setdefault(header['rule'], {})[key] = (log, header)
+                key = self._data_key(header['wildcards'])
+                found.setdefault(header['rule'], {}).setdefault(key, []).append((log, header))
         if self.instance is None and len(found) > 1:
             raise ValueError(f"{self._where}: the pipeline there has several rules of class {cls}: "
                              f"{', '.join(sorted(found))}; choose one with instance=...")
         jobs = next(iter(found.values()), {})
-        ours = set(self.rule._wildcard_names())
+        ours = set(self.rule._wildcard_names()) - {PRESETS}
         theirs = {frozenset(k for k, _ in key) for key in jobs}
         if jobs and frozenset(ours) not in theirs:
             raise ValueError(f"{self._where}: its {cls} jobs have the wildcard(s) "
@@ -2597,20 +2604,22 @@ class _Reuse:
         if self._jobs is None:
             self._jobs = self._scan()
         log, reason = None, None
-        if key not in self._jobs:
+        candidates = self._jobs.get(self._data_key(wildcards), [])
+        ours = json.loads(self.rule._job_params_json(wildcards))
+        if not candidates:
             reason = 'it has not completed there'
         else:
-            theirs, header = self._jobs[key]
-            ours = json.loads(self.rule._job_params_json(wildcards))
-            if header['params'] is None:
-                reason = 'its log there does not record the parameters'
-            elif header['params'] != ours:
-                diffs = [f"{k} {header['params'].get(k, '(not set)')!r} there, {ours.get(k, '(not set)')!r} here"
-                         for k in sorted(set(ours) | set(header['params']))
-                         if header['params'].get(k) != ours.get(k)]
-                reason = 'its parameters differ: ' + '; '.join(diffs)
-            else:
-                log = theirs
+            # any job there with these data wildcards and the same parameters, whatever its presets
+            log = next((theirs for theirs, header in candidates if header['params'] == ours), None)
+            if log is None:
+                header = next((h for _, h in candidates if h['params'] is not None), None)
+                if header is None:
+                    reason = 'its log there does not record the parameters'
+                else:
+                    diffs = [f"{k} {header['params'].get(k, '(not set)')!r} there, {ours.get(k, '(not set)')!r} here"
+                             for k in sorted(set(ours) | set(header['params']))
+                             if header['params'].get(k) != ours.get(k)]
+                    reason = 'its parameters differ: ' + '; '.join(diffs)
         self._decided[key] = log
         builder = _get_builder()
         if reason and builder.is_main_process:
