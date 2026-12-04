@@ -152,7 +152,10 @@ When the Snakefile is loaded, snakeplusplus checks:
 - the type of every case against the input, as for any connection;
 - that every value that can occur has a case, unless the input admits `None`, which a value
   without a case then gets. The values are known for a `bool` parameter (`True`, `False`), a
-  parameter of type `Literal[...]`, and a dimension with [variants](../how-to/variants.md):
+  parameter of type `Literal[...]`, and a dimension with [variants](../how-to/variants.md). For a
+  parameter, only the values that this configuration can give it need a case: its value from the
+  constructor, the config's `params:` or the default, and the values that presets set. A case
+  for a value the parameter cannot have at all is always an error:
 
 ```
 TypeError: Slant.t1w: switch('prep', ...): no case for prep='legacy'. Add them, or annotate

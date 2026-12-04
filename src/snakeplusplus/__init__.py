@@ -907,9 +907,48 @@ class SnakeRule:
                 return v in cases
             missing = [v for v in possible if not covered(v)]
             if missing and not optional:
-                raise TypeError(f"{where}: no case for {name}={', '.join(map(repr, missing))}. Add them, or "
-                                f"annotate {cls}.{key} as optional to get None for them")
+                if is_wildcard:
+                    raise TypeError(_no_case_message(where, name, missing, cls, key))
+                # a parameter: checked in build(), against the values the config can give it
+                self.__dict__.setdefault('_param_switches', []).append((key, name, cases, where))
         return Switch(name, cases, _is_wildcard=is_wildcard, _optional=optional)
+
+
+    def _possible_values(self, name):
+        """The values a parameter can have in this pipeline's jobs, after the config's params and
+        presets (or variants) are applied, or None if that cannot be known (a parameter given as a
+        function of the wildcards)."""
+        def values(v):
+            if not callable(v):
+                return [v]
+            kind = getattr(v, '__name__', '')
+            if kind == 'presets':  # see _apply_presets: (table, base)
+                table, base = v.__defaults__
+            elif kind.startswith('variants.'):  # see _apply_variants: (dim, per_value, base)
+                _, table, base = v.__defaults__
+            else:
+                return None
+            rest = values(base)
+            return None if rest is None else list(table.values()) + rest
+        found = values(self._snake_params.get(name))
+        if found is None:
+            return None
+        adapter = TypeAdapter(self.ParamModel.model_fields[name].annotation)
+        return list(dict.fromkeys(adapter.validate_python(v) for v in found))
+
+
+    def _check_param_switches(self):
+        """A switch on a parameter needs a case for every value the parameter can have here: its
+        value from the constructor, the config's params or the default, and those of the presets
+        or variants. Values that this configuration never gives it need no case."""
+        for key, name, cases, where in getattr(self, '_param_switches', []):
+            possible = self._possible_values(name)
+            if possible is None:
+                annotation = self.ParamModel.model_fields[name].annotation
+                possible = [True, False] if annotation is bool else list(typing.get_args(annotation))
+            missing = [v for v in possible if v not in cases]
+            if missing:
+                raise TypeError(_no_case_message(where, name, missing, type(self).__name__, key))
 
 
     def _switch_case(self, switch_, wildcards, params=None):
@@ -2593,6 +2632,11 @@ def _param_classes(rule):
             if isinstance(c, type) and issubclass(c, SnakeRule) and c.__module__ != __name__]
 
 
+def _no_case_message(where, name, missing, cls, key):
+    return (f"{where}: no case for {name}={', '.join(map(repr, missing))}. Add them, or annotate "
+            f"{cls}.{key} as optional to get None for them")
+
+
 def _with_suffix(wildcards):
     """Wildcards with the field `_presets` for result folders and log names (see _presets_suffix)."""
     wildcards = _as_dict(wildcards)
@@ -2688,6 +2732,8 @@ class PipelineBuilder:
         if self.preset_mode:
             self._check_presets(passed)
         self._check_shared_variant_params(passed)
+        for rule in passed.values():
+            rule._check_param_switches()
         self._sharing = bool(self.variant_bases)
 
         # parameters for a class that no rule has and that the Snakefile does not know either: most

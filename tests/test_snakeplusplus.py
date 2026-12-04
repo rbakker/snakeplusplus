@@ -3173,6 +3173,64 @@ def test_settings_for_parent_classes(tmp_path):
     assert not (tmp_path / 'results/other(fast)').exists()
 
 
+ROUTE_SWITCH_SNAKEFILE = """
+configfile: 'config.yaml'
+from pathlib import Path
+from typing import Literal
+import snakeplusplus
+from snakeplusplus import target, switch
+from steps import Step
+snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'),
+                        variants=config.get('variants'), presets=config.get('presets'))
+
+class Legacy(Step): pass
+class Qsiprep(Step): pass
+class AnatRoute(Step):
+    class InputModel:
+        x: Path      # required: every route that can occur needs a case
+    class ParamModel:
+        strength: int = 1
+        route: Literal['qsiprep', 'legacy', 'preprocessed'] = 'qsiprep'
+
+legacy = Legacy()
+CASES
+anat_route = AnatRoute().set_input(x=switch('route', cases))
+everything = target(anat_route)
+snakeplusplus.build(locals())
+"""
+
+
+def test_parameter_switch_needs_cases_only_for_values_in_use(tmp_path):
+    shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
+
+    def run(cases, config):
+        (tmp_path / 'Snakefile').write_text(ROUTE_SWITCH_SNAKEFILE.replace('CASES', cases))
+        (tmp_path / 'config.yaml').write_text(config)
+        p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '-n'], cwd=tmp_path, capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+    legacy_only = "cases = {'legacy': legacy.get_output('x')}"
+    both = "qsiprep = Qsiprep()\ncases = {'legacy': legacy.get_output('x'), 'qsiprep': qsiprep.get_output('x')}"
+    message = "AnatRoute.x: switch('route', ...): no case for route="
+    # only legacy in use: no cases needed for qsiprep and preprocessed
+    code, out = run(legacy_only, 'params:\n  AnatRoute: {route: legacy}\npresets: {}\nvariants: [[]]\n')
+    assert code == 0, out
+    # the default (qsiprep) in use, without a case
+    code, out = run(legacy_only, 'presets: {}\nvariants: [[]]\n')
+    assert code != 0 and message + "'qsiprep'. Add them" in out
+    # a preset that gives a value without a case
+    code, out = run(legacy_only, 'params:\n  AnatRoute: {route: legacy}\npresets:\n  pre: {AnatRoute: {route: preprocessed}}\n'
+                                 'variants: [[], pre]\n')
+    assert code != 0 and message + "'preprocessed'. Add them" in out
+    # two routes in use, each with a case
+    code, out = run(both, 'params:\n  AnatRoute: {route: legacy}\npresets:\n  q: {AnatRoute: {route: qsiprep}}\n'
+                          'variants: [[], q]\n')
+    assert code == 0, out
+    # a case for a value the parameter cannot have is still an error at once
+    code, out = run("cases = {'legacy': legacy.get_output('x'), 'legcy': legacy.get_output('x')}",
+                    'params:\n  AnatRoute: {route: legacy}\npresets: {}\nvariants: [[]]\n')
+    assert code != 0 and "route cannot be 'legcy'" in out
+
+
 def test_variants_example(tmp_path):
     # the example of the page "Compare pipeline variants"
     for name in ['Snakefile', 'config.yaml']:
@@ -3299,8 +3357,14 @@ def test_switch_is_checked():
         Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w')}))
     with pytest.raises(TypeError, match=r"prep cannot be 'qsiprp'; its values are: 'qsiprep', 'legacy'"):
         SlantOptional().set_input(t1w=switch('prep', {'qsiprp': a.get_output('t1w')}))
+    # a parameter switch is checked when the pipeline is built, against the values in use
+    r = Slant().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))
+    r._configure('slant', {})
     with pytest.raises(TypeError, match=r"no case for use_alt=False"):
-        Slant().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))
+        r._check_param_switches()
+    r = Slant(use_alt=True).set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))
+    r._configure('slant', {})
+    r._check_param_switches()   # use_alt is always True here
     with pytest.raises(TypeError, match=r"mode cannot be 'medium'"):
         SlantOptional().set_input(t1w=switch('mode', {'medium': a.get_output('t1w')}))
     with pytest.raises(TypeError, match=r"switch\('hemi', ...\): hemi is neither a wildcard nor a parameter of Slant"):
