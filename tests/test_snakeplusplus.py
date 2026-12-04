@@ -884,6 +884,14 @@ def test_read_log_header(tmp_path):
     old.write_text('"everything" started at 2026-10-01 10:00:00, saving output to\nresults/everything/\n\n\n')
     h = read_log_header(old)
     assert (h['rule'], h['cls'], h['wildcards'], h['params']) == ('everything', None, None, {})
+    assert h['code_version'] is None and h['inputs'] is None
+    versioned = tmp_path / 'versioned.log'
+    versioned.write_text('"qsiprep(Qsiprep v12)<subject=01>" started at 2026-12-01 14:55:27, saving output to\n'
+                         'results/sub-01/qsiprep/\nand using wildcards, parameters\n[{"subject": "01"}, {}]\n'
+                         'and inputs\n```json\n{"t1w": "../anat/t1w.nii"}\n```\n[0:00:00] Running command:\n')
+    h = read_log_header(versioned)
+    assert (h['rule'], h['cls'], h['code_version'], h['wildcards']) == ('qsiprep', 'Qsiprep', 12, {'subject': '01'})
+    assert h['inputs'] == '{"t1w": "../anat/t1w.nii"}'
     other = tmp_path / 'other.log'
     other.write_text('Building DAG of jobs...\n')
     assert read_log_header(other) is None and read_log_header(tmp_path / 'missing.log') is None
@@ -964,6 +972,13 @@ def test_reuse_from(tmp_path):
     assert ("Note: job sub-01_prep is not reused from " + str(old) +
             ", because its parameters differ: resolution 2.0 there, 1.25 here; it runs here") in p.stderr
 
+    # another code version: not reused
+    (new / 'prep_rule.py').write_text(REUSE_RULE.replace("class Prep(SnakeRule):", "class Prep(SnakeRule):\n    code_version = 2"))
+    p = snakemake(new, '-n')
+    assert ("Note: job sub-01_prep is not reused from " + str(old) +
+            ", because its code version differs: no version there, v2 here; it runs here") in p.stderr
+    (new / 'prep_rule.py').write_text(REUSE_RULE)
+
     # a job there that runs again makes the jobs here that use it outdated
     import time
     time.sleep(1)
@@ -977,6 +992,72 @@ def test_reuse_from(tmp_path):
     (old / 'logs/sub-02_prep.log').rename(old / 'logs/sub-02_prep.error')
     p = snakemake(new, '-n')
     assert "Note: job sub-02_prep is not reused" in p.stderr and 'because it has not completed there' in p.stderr
+
+
+CODE_VERSION_SNAKEFILE = """
+from pathlib import Path
+import snakeplusplus
+from snakeplusplus import SnakeRule, Field, JobLoop, target
+snakeplusplus.configure(dict(logs='logs', results='results'))
+
+class Up(SnakeRule):
+    result_template = 'sub-{subject}'
+    class OutputModel:
+        x: Path = Field('x.txt')
+        n: int
+    def run(self, job, input, output, params, wildcards):
+        output.x.write_text(wildcards.subject)
+        output(n=len(wildcards.subject))
+
+class Down(SnakeRule):
+    VERSION
+    result_template = 'sub-{subject}'
+    class InputModel:
+        x: Path
+        n: int
+        all: JobLoop[Path]
+        text: Path
+        nothing: Path | None = None
+    class OutputModel:
+        y: Path = Field('y.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.y.write_text(input.x.read_text())
+
+up = Up()
+down = Down().set_input(x=up.get_output('x'), n=up.get_output('n'),
+                        all=up.foreach(subject=['01', '02', '03', '04']).get_output('x'), text='data.txt')
+everything = target(down.foreach(subject=['01']))
+snakeplusplus.build(locals())
+"""
+
+
+def test_code_version(tmp_path):
+    (tmp_path / 'data.txt').write_text('data')
+    def run(version, *args):
+        (tmp_path / 'Snakefile').write_text(CODE_VERSION_SNAKEFILE.replace('VERSION', version))
+        p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args], cwd=tmp_path,
+                           capture_output=True, text=True)
+        return p, sorted(j for j in jobs_run(p) if j != 'everything')
+    p, jobs = run('pass')
+    assert p.returncode == 0, p.stdout + p.stderr
+    log = (tmp_path / 'logs/sub-01_down.log').read_text().splitlines()
+    assert log[0].startswith('"down(Down)<subject=01>" started at')
+    # the inputs, for people: relative to the job's result folder, a list cut short
+    assert log[4:8] == ['and inputs', '```json', '{"x": "../up/x.txt", "n": 2, "all": ["../up/x.txt", '
+                        '"../../sub-02/up/x.txt", "… 2 more"], "text": "data.txt"}', '```'], log[:8]
+    assert log[8].startswith('[0:00:')   # the body follows
+    # a code version reruns the jobs of the class, and what depends on them; not those upstream
+    p, jobs = run('code_version = 1')
+    assert p.returncode == 0 and jobs == ['down'], p.stdout + p.stderr
+    assert (tmp_path / 'logs/sub-01_down.log').read_text().startswith('"down(Down v1)<subject=01>" started at')
+    from snakeplusplus.jobmonitor import read_log_header
+    assert read_log_header(tmp_path / 'logs/sub-01_down.log')['code_version'] == 1
+    p, jobs = run('code_version = 1')
+    assert p.returncode == 0 and jobs == [], p.stdout + p.stderr        # no change: nothing to do
+    p, jobs = run('code_version = 2')
+    assert p.returncode == 0 and jobs == ['down'], p.stdout + p.stderr
+    p, _ = run('code_version = 0', '-n')
+    assert "Down.code_version must be a positive whole number, e.g. 2, or None; got 0" in p.stdout + p.stderr
 
 
 def test_reuse_from_with_presets(tmp_path):

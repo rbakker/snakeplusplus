@@ -339,27 +339,31 @@ def job_identity_json(wildcards, params):
     return params_to_json([dict(wildcards or {}), dict(params or {})])
 
 
-_LOG_FIRST_LINE = re.compile(r'^"(\w+)(?:\((\w+)\)(?:<(.*)>)?)?" started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d), '
-                             r'saving output to$')
+_LOG_FIRST_LINE = re.compile(r'^"(\w+)(?:\((\w+)(?: v(\d+))?\)(?:<(.*)>)?)?" started at '
+                             r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d), saving output to$')
 
 
 def read_log_header(log_file):
     """What a job's log says about the job, without its Snakefile: a dict with `rule` and `cls`
-    (the rule and class names; `cls` is None for a job without wildcards), `started` (datetime),
+    (the rule and class names; `cls` is None for a target), `code_version` (an int, or None),
+    `started` (datetime),
     `prefix` (the result folder or prefix, as logged: relative to the pipeline's working directory,
-    or absolute), `wildcards` and `params` (dicts, or None if the log does not say), or None if the
+    or absolute), `wildcards` and `params` (dicts, or None if the log does not say), `inputs` (the
+    line that shows them, for people: a JSON text, or None), or None if the
     file is not a snakeplusplus log. Reads logs of earlier versions too, which logged only the
     parameters ('and using parameters'), and the wildcards in the first line only."""
     try:
         with open(log_file, encoding='utf-8', errors='replace') as fp:
-            lines = [fp.readline().rstrip('\n') for _ in range(4)]
+            lines = [fp.readline().rstrip('\n') for _ in range(7)]
     except OSError:
         return None
     m = _LOG_FIRST_LINE.match(lines[0])
     if not m:
         return None
-    header = dict(rule=m.group(1), cls=m.group(2), started=datetime.strptime(m.group(4), '%Y-%m-%d %H:%M:%S'),
-                  prefix=from_logged_path(lines[1].rstrip('* ')), wildcards=None, params=None)
+    header = dict(rule=m.group(1), cls=m.group(2), code_version=int(m.group(3)) if m.group(3) else None,
+                  started=datetime.strptime(m.group(5), '%Y-%m-%d %H:%M:%S'),
+                  prefix=from_logged_path(lines[1].rstrip('* ')), wildcards=None, params=None,
+                  inputs=lines[6] if lines[4:6] == ['and inputs', '```json'] else None)
     try:
         if lines[2] == 'and using wildcards, parameters':
             header['wildcards'], header['params'] = json.loads(lines[3])
@@ -369,9 +373,9 @@ def read_log_header(log_file):
             header['params'] = {}
     except (ValueError, TypeError):
         pass
-    if header['wildcards'] is None and m.group(3) is not None:
+    if header['wildcards'] is None and m.group(4) is not None:
         # an earlier version: the wildcards only in the first line, as k=v,k=v
-        pairs = [p.split('=') for p in m.group(3).split(',')]
+        pairs = [p.split('=') for p in m.group(4).split(',')]
         if all(len(p) == 2 for p in pairs):
             header['wildcards'] = dict(pairs)
     elif header['wildcards'] is None and m.group(2) is not None:
@@ -1032,6 +1036,16 @@ class JobMonitor():
         failed = [(dep, err) for dep, err in failed if err]
         if failed:
             raise UpstreamFailedError(format_upstream_failures(self.job_name, failed))
+
+
+    def _log_inputs(self, text):
+        """Lines 5 to 8 of the log: `and inputs`, and a summary of them in a JSON block, for people
+        only. Inserted after the header, also when other lines were written since."""
+        with open(self.running_log, encoding='utf-8') as fp:
+            lines = fp.readlines()
+        lines[4:4] = ['and inputs\n', '```json\n', text + '\n', '```\n']
+        with open(self.running_log, 'wt', encoding='utf-8') as fp:
+            fp.writelines(lines)
 
 
     def log(self,msg,time_it=True):

@@ -25,7 +25,7 @@ _STARTED = re.compile(r'^"(.*)" started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d), sav
 _FINISHED = re.compile(r'^Command finished in ' + _TIME + r': exit code (-?\d+), peak memory (.*)$')
 _END = re.compile(r'^"(.*)" (completed in|failed after|was cancelled after) ' + _TIME +
                   r' \(h:mm:ss[^)]*\)(?:, peak memory (.*))?\.$')
-_JOB_NAME = re.compile(r'^(\w+)\((\w+)\)(?:<(.*)>)?$')
+_JOB_NAME = re.compile(r'^(\w+)\((\w+)(?: v\d+)?\)(?:<(.*)>)?$')
 
 
 def _seconds(days, h, m, s):

@@ -45,6 +45,10 @@ A log file is written as Markdown, so it reads well as plain text and in a Markd
 results/text-fox/count_words/
 and using wildcards, parameters
 [{"name": "fox"}, {"min_words": 1}]
+and inputs
+```json
+{"text": "texts/fox.txt"}
+```
 [0:00:00] Running command:
 
 ```
@@ -73,10 +77,13 @@ Output mapping
 ```
 ````
 
-- **The header**: which job this is (variable name, class and wildcards), when it started, its
-  result folder, and on line 4 its wildcards and parameters as JSON, `[{wildcards}, {parameters}]`
-  (Snakemake keeps its own record of the parameters, to rerun the job when they change; see
-  [When jobs rerun](reruns.md)). The header is the same for every rule, so that other tools and
+- **The header**: which job this is (variable name, class with its `code_version` if it has
+  one, e.g. `tckgen(Tckgen v2)`, and wildcards), when it started, its result folder, and on line 4
+  its wildcards and parameters as JSON, `[{wildcards}, {parameters}]` (Snakemake keeps its own
+  record of the parameters, to rerun the job when they change; see [When jobs rerun](reruns.md)).
+  Then its inputs, in a JSON block: only for people to look at, e.g. when a job fails. Files in
+  the results folder are relative to the job's own result folder (`../fod/wm.mif`) if that is
+  shorter, other files as given; a list shows its first two items and how many more there are. The header is the same for every rule, so that other tools and
   pipelines can read it, e.g. to [use its results](../how-to/reuse-other-pipeline.md) in another
   pipeline.
 - **The body**: what `run()` did. `job.run()` and `job.shell()` write each command, its output,

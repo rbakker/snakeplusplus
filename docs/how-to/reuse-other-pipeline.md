@@ -20,7 +20,7 @@ class, e.g. `instance='qsiprep_lowres'`: the name of the rule there.
 The other pipeline's jobs are found from its log files, which record the rule, the class, the
 wildcards and the parameters of each job (see [Log files](../concepts/log-files.md)). Its
 Snakefile is not needed. A job here takes the results of the job there with the same wildcards if
-that job completed, with a `.log` file, and with the same parameters. Otherwise it runs here, as
+that job completed, with a `.log` file, and with the same parameters and [code version](../concepts/reruns.md#code-changes). Otherwise it runs here, as
 usual, and the console says why:
 
 ```

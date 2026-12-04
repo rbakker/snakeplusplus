@@ -127,8 +127,11 @@ the Snakefile and in `config/config.yaml`, the entries of `config/samples.json`,
 - **To rerun a job**, delete its log file. **To rerun all jobs of a rule**, use
   `snakemake -R <rule>`.
 - **A change in a rule's code does not rerun its jobs.** After a change that affects the
-  results, rerun the rule with `snakemake -R <rule>`, or tell the user that this is needed. Do
-  not claim that changed rules rerun by themselves.
+  results, propose raising the class's `code_version` (a positive whole number; it reruns the
+  jobs of the class, shown as `tckgen(Tckgen v2)` in the log), or rerun once with
+  `snakemake -R <rule>`. Leave the version alone for changes that do not affect the results.
+  Do not claim that changed rules rerun by themselves.
+- **Lines 5–8 of a log** show the job's inputs, for a quick look when a job fails; nothing reads them.
 - **Ask before deleting results** or log files in bulk: some jobs may have taken hours.
 
 ## Checking your work

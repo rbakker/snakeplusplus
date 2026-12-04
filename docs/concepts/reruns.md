@@ -9,6 +9,7 @@ inputs of each job, not from the dates of result files, nor from code. A job run
 | its log file is `.error` | it failed; with `configure(..., retry_failed=False)` it stays failed until you delete the file |
 | its log file is `.stale` | it was interrupted |
 | its parameters changed | Snakemake keeps the parameters of each job's last run, and compares them; line 4 of the log shows them |
+| its class's `code_version` changed | see [Code changes](#code-changes) below |
 | a job it depends on runs | its inputs may change |
 | an input file changed | for inputs given as a file name, like `'texts/{name}.txt'`: Snakemake notices a changed file (a newer date and different content) |
 | its set of inputs changed | e.g. a loop got another member, an input function returns another file, or a missing input file appeared |
@@ -16,8 +17,9 @@ inputs of each job, not from the dates of result files, nor from code. A job run
 And it does **not** run again when:
 
 - **the code changed.** After fixing a bug in `run()`, only the failed jobs run again, and those
-  that depend on them; the jobs that succeeded keep their results. To rerun the jobs of a rule
-  after a change that matters, use Snakemake's `-R`: `snakemake -R count_words`.
+  that depend on them; the jobs that succeeded keep their results. To rerun the jobs of a class
+  after a change that matters, raise its `code_version` (see [Code changes](#code-changes)), or
+  once, with Snakemake's `-R`: `snakemake -R count_words`.
 - **a file changed that the job reads but does not have as an input**, e.g. a lookup table that
   `run()` opens from a fixed location. Delete the log file of the job that reads it.
 
@@ -26,6 +28,25 @@ And it does **not** run again when:
     Nothing warns that a rule's code changed since its jobs ran. If the change affects the
     results, rerun the rule's jobs: `snakemake -R five_tt`, and Snakemake reruns the jobs that
     depend on them as well. A dry run, `snakemake -n -R five_tt`, shows what that involves.
+
+## Code changes
+
+Whether a change of a rule's code should rerun its jobs is up to you. A class can have a
+`code_version`, a positive whole number:
+
+```python
+class Tckgen(SnakeRule):
+    code_version = 2   # 2: the cutoff is now applied before the selection
+```
+
+When you raise it, the jobs of the class run again, and the jobs that depend on them; a change
+of the code that leaves the version alone reruns nothing. The version is in the first line of
+the log, `"tckgen(Tckgen v2)<subject=01>" started at ...`, and
+[`reuse_from()`](../how-to/reuse-other-pipeline.md) only takes jobs of another pipeline with the
+same version. Adding a `code_version` to a class reruns its jobs once; classes without one
+behave as before. A subclass has the version of its parent, unless it sets its own: give a
+subclass with its own `run()` its own version, and raise it when the parent's code changes in a
+way that matters for it too.
 
 ## An example
 

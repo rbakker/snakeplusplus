@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from pydantic import BaseModel, Field, ConfigDict, TypeAdapter, Json
 from pydantic_core import PydanticUndefined
 
-from .jobmonitor import JobMonitor, JobResult, LoopOutput, JobError, UpstreamFailedError, previous_run, format_upstream_failures, format_exception_remapped, replace_inner_extension, job_state_file, JOB_STATES, STAMP_DIR, blocked_paths, permission_advice, from_logged_path, is_elsewhere, read_log_header, params_to_json
+from .jobmonitor import JobMonitor, JobResult, LoopOutput, JobError, UpstreamFailedError, previous_run, format_upstream_failures, format_exception_remapped, replace_inner_extension, job_state_file, JOB_STATES, STAMP_DIR, blocked_paths, permission_advice, from_logged_path, is_elsewhere, read_log_header, params_to_json, to_logged_path
 
 import inspect
 import pathlib
@@ -681,6 +681,11 @@ class SnakeRule:
         conda_env: Conda environment in which job.run() and job.shell() start commands (with Snakemake's `--use-conda`).
         tmpdir_autodelete: If False, `job.tmpdir()` is kept when the job ends, and its location
             is written to the log. Can be set per instance: `myrule.tmpdir_autodelete = False`.
+        code_version: A positive whole number, or None (the default). A change of the code does
+            not rerun any job; to rerun the jobs of a class after a change that matters, raise its
+            `code_version`. It is shown in the first line of the log, `tckgen(Tckgen v2)`, and a
+            job whose log has another version runs again, as for a change of its parameters.
+            A subclass has the version of its parent, unless it sets its own.
     """
     name = "[no name]" # name of this rule, may vary per instance
     description = "[no description]" # description of what this rule does
@@ -700,6 +705,7 @@ class SnakeRule:
     threads_budget = 1  # a number, or e.g. 'cores' (or 'all'), 'cores/2', 'cores-2'
     conda_env = None
     tmpdir_autodelete = True  # False: keep the job's temporary folder (job.tmpdir()), e.g. for debugging
+    code_version = None  # raise it to rerun the jobs of this class after a change of its code
     default_target = False
     is_checkpoint = False
 
@@ -1309,6 +1315,7 @@ class SnakeRule:
 
     def _configure(self,name,config_params):
         self.name = name
+        _check_code_version(type(self))
 
         # check for unused params
         unused = set(config_params) - set(self.ParamModel.model_fields)
@@ -1391,7 +1398,8 @@ class SnakeRule:
     # Everything that can go wrong here ends up in the .log and .error files, not in Snakemake.
     def _run_job(self, rule_context):
         wildcards = rule_context['wildcards']
-        raw_params = rule_context['params'] # params passed as functions are resolved in rule_context
+        # params passed as functions are resolved in rule_context; without the code version
+        raw_params = {k: v for k, v in rule_context['params'].items() if k != CODE_VERSION_KEY}
         stamp = rule_context['output'][0]  # what Snakemake tracks
         log_path = self.log_path(_as_dict(wildcards))
 
@@ -1451,7 +1459,12 @@ class SnakeRule:
             if isinstance(self, TargetRule):
                 self._write_pages(job)
             failed = self._check_failed_inputs(job, wildcards, job_inputs)
-            inputs = self._validated_inputs(self._resolved_inputs(wildcards, failed, job_inputs))
+            resolved = self._resolved_inputs(wildcards, failed, job_inputs)
+            try:
+                job._log_inputs(_inputs_summary(resolved, job.result._prefix))
+            except Exception as e:  # only for people to look at: never a reason to fail
+                job.log(f"(the inputs could not be summarized: {e})")
+            inputs = self._validated_inputs(resolved)
             self.run(job, inputs, job.result, params, wildcards)
             if not job.result._errors:
                 self._check_outputs(job)
@@ -1925,7 +1938,7 @@ class SnakeRule:
         return SimpleNamespace(
             name=self.name,
             input=self._input_paths(snake_checkpoint_magic),
-            params=self._snake_params,
+            params=_with_code_version(self._snake_params, type(self).code_version),
             output=self._stamp_path(),
             wildcard_constraints={w: '[^/]+' for w in self._wildcard_names()},
             threads=_threads_for(self.threads_budget, _get_builder().cores, type(self).__name__),
@@ -2662,8 +2675,16 @@ class _Reuse:
             reason = 'it has not completed there'
         else:
             # any job there with these data wildcards and the same parameters, whatever its presets
-            log = next((theirs for theirs, header in candidates if header['params'] == ours), None)
-            if log is None:
+            version = type(self.rule).code_version
+            same_version = [(theirs, h) for theirs, h in candidates if h.get('code_version') == version]
+            log = next((theirs for theirs, header in same_version if header['params'] == ours), None)
+            if log is None and not same_version:
+                there = sorted({h.get('code_version') for _, h in candidates}, key=str)
+                shown = lambda v: 'no version' if v is None else f'v{v}'
+                reason = (f"its code version differs: {', '.join(map(shown, there))} there, "
+                          f"{shown(version)} here")
+            elif log is None:
+                candidates = same_version
                 header = next((h for _, h in candidates if h['params'] is not None), None)
                 if header is None:
                     reason = 'its log there does not record the parameters'
@@ -2688,11 +2709,65 @@ def _job_description(rule, wildcards):
     names from it (see jobmonitor.read_log_header)."""
     if isinstance(rule, TargetRule):
         return rule.name
-    descr = f"{rule.name}({type(rule).__name__})"
+    version = type(rule).code_version
+    descr = f"{rule.name}({type(rule).__name__}{f' v{version}' if version is not None else ''})"
     shown = {k: v for k, v in _as_dict(wildcards).items() if not (k == PRESETS and str(v) == BASE_VARIANT)}
     if shown:  # without the presets of the base variant, which has none
         descr += '<' + ','.join(f"{k}={v}" for k, v in shown.items()) + '>'
     return descr
+
+
+def _inputs_summary(inputs, prefix):
+    """The inputs of a job in one line of JSON, for people to look at in its log: files inside the
+    results folder relative to the job's own result folder (or prefix) if that is shorter, other
+    files as in the log's second line, at most two items of a list, values cut short."""
+    results = op.abspath(_get_builder().pathvars.get('results') or 'results')
+    base = op.dirname(op.abspath(prefix)) if not str(prefix).endswith(('/', op.sep)) else op.abspath(prefix)
+
+    def path(p):
+        full = op.abspath(p)
+        logged = to_logged_path(full)
+        if full == results or full.startswith(results.rstrip(op.sep) + op.sep):
+            own = op.relpath(full, base)
+            return own if len(own) <= len(logged) else logged
+        return logged if op.isabs(str(p)) else str(p)
+
+    def value(v, depth=0):
+        if v is None:
+            return None
+        if isinstance(v, JobError):
+            return 'failed'
+        if isinstance(v, JobResult):
+            return path(v._prefix)
+        if isinstance(v, os.PathLike):
+            return path(os.fspath(v))
+        if isinstance(v, str) and ('/' in v or op.exists(v)):
+            return path(v)
+        if isinstance(v, (list, tuple)) and depth == 0:
+            shown = [value(x, 1) for x in list(v)[:2]]
+            return shown + ([f'… {len(v) - 2} more'] if len(v) > 2 else [])
+        if isinstance(v, (bool, int, float)):
+            return v
+        text = json.dumps(v, default=str, ensure_ascii=False)
+        return text if len(text) <= 60 else text[:57] + '…'
+
+    return json.dumps({k: value(v) for k, v in inputs.items()}, ensure_ascii=False)
+
+
+CODE_VERSION_KEY = '_code_version'  # in Snakemake's params, so that a new version reruns the jobs
+
+
+def _with_code_version(params, version):
+    """The parameters as Snakemake gets them: with the code version, if the class has one (so that
+    adding a version reruns the jobs once, and upgrading snakeplusplus none)."""
+    return params if version is None else {**params, CODE_VERSION_KEY: version}
+
+
+def _check_code_version(cls):
+    version = cls.code_version
+    if version is not None and (isinstance(version, bool) or not isinstance(version, int) or version < 1):
+        raise TypeError(f"{cls.__name__}.code_version must be a positive whole number, e.g. 2, or None; "
+                        f"got {version!r}")
 
 
 def _check_conda_enabled(rules, workflow):
