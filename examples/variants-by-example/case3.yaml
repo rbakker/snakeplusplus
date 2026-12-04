@@ -1,7 +1,5 @@
 # --8<-- [start:config]
-variants:
-  route:
-    ab: {}
-    c: {}
-scenarios: [ab, c]
+presets:
+  route_c: {D: {route: c}}
+variants: [[], route_c]
 # --8<-- [end:config]

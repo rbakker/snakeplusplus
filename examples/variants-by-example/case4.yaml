@@ -1,9 +1,7 @@
 # --8<-- [start:config]
-variants:
-  route:
-    ab: {}
-    c: {}
-    ab-a5: {base: ab, A: {strength: 5}}
-    ab-b5: {base: ab, B: {strength: 5}}
-scenarios: [ab, c, ab-a5, ab-b5]
+presets:
+  route_c: {D: {route: c}}
+  a5: {A: {strength: 5}}
+  b5: {B: {strength: 5}}
+variants: [[], route_c, a5, b5]
 # --8<-- [end:config]

@@ -1,13 +1,6 @@
 # --8<-- [start:config]
-variants:
-  route:
-    ab: {}
-    c: {}
-  level:
-    weak: {}
-    strong: {D: {strength: 5}}
-scenarios:
-  - {route: ab, level: weak}
-  - {route: ab, level: strong}
-  - {route: c, level: weak}
+presets:
+  route_c: {D: {route: c}}
+  strong: {D: {strength: 5}}
+variants: [[], strong, route_c, [route_c, strong]]
 # --8<-- [end:config]

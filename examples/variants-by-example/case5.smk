@@ -1,11 +1,12 @@
-# Case 5: two dimensions, and the combinations to run
+# Case 5: combinations of presets
 configfile: 'case5.yaml'
 from pathlib import Path
+from typing import Literal
 import snakeplusplus
 from snakeplusplus import target, switch
 from steps import Step
 snakeplusplus.configure(dict(logs='logs/case5', results='results/case5'), config.get('params'),
-                        variants=config.get('variants'))
+                        presets=config.get('presets'), variants=config.get('variants'))
 
 # --8<-- [start:pipeline]
 class A(Step): pass
@@ -14,13 +15,15 @@ class C(Step): pass
 class D(Step):
     class InputModel:
         x: Path
-    result_template = '{rule}({route},{level})'
+    class ParamModel:
+        strength: int = 1
+        route: Literal['ab', 'c'] = 'ab'
 
 a = A()
 b = B().set_input(x=a.get_output('x'))
 c = C()
 d = D().set_input(x=switch('route', {'ab': b.get_output('x'), 'c': c.get_output('x')}))
-everything = target(d.foreach(config['scenarios']))
+everything = target(d)
 # --8<-- [end:pipeline]
 
 snakeplusplus.build(locals())

@@ -1,14 +1,10 @@
 # --8<-- [start:config]
-variants:
-  prep:
-    qsiprep: {}
-    legacy:  {}
-  fod:
-    csd:  {}
-    ss3t: {DwiFod: {method: ss3t}, Tckgen: {cutoff: 0.06}}
+presets:
+  ss3t:   {DwiFod: {method: ss3t}, Tckgen: {cutoff: 0.06}}
+  legacy: {Slant: {route: legacy}}
 
-scenarios:
-  - {prep: qsiprep, fod: csd}
-  - {prep: qsiprep, fod: ss3t}
-  - {prep: legacy,  fod: csd}
+variants:
+  - []          # the base variant: qsiprep, csd
+  - ss3t
+  - legacy
 # --8<-- [end:config]

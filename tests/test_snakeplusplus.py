@@ -1086,112 +1086,6 @@ def test_conda_env_needs_conda(tmp_path):
         assert 'have a conda_env, but Snakemake runs without conda' not in p.stdout + p.stderr, args
 
 
-BASE_VARIANTS_SNAKEFILE = """
-from pathlib import Path
-import snakeplusplus
-from snakeplusplus import SnakeRule, Field, target, switch
-snakeplusplus.configure(dict(logs='logs', results='results'), variants=config.get('variants'))
-
-class Step(SnakeRule):
-    result_template = 'sub-{subject}/{rule}({prep})'
-    class InputModel:
-        dwi: Path | None = None
-    class ParamModel:
-        strength: int = 1
-    class OutputModel:
-        dwi: Path = Field('dwi.txt')
-    def run(self, job, input, output, params, wildcards):
-        before = input.dwi.read_text() if input.dwi else wildcards.subject
-        output.dwi.write_text(f'{before} > {self.name}({params.strength})')
-
-class Qsiprep(Step): pass
-class Denoise(Step): pass
-class Eddy(Step): pass
-class Bias(Step): pass
-class Fod(Step): pass
-
-qsiprep = Qsiprep()
-denoise = Denoise()
-eddy = Eddy().set_input(dwi=denoise.get_output('dwi'))
-bias = Bias().set_input(dwi=eddy.get_output('dwi'))
-fod = Fod().set_input(dwi=switch('prep', {'qsiprep': qsiprep.get_output('dwi'), 'legacy': bias.get_output('dwi')}))
-everything = target(fod.foreach(subject=['01']).foreach(prep=config['scenarios']))
-snakeplusplus.build(locals())
-"""
-
-BASE_VARIANTS = {'qsiprep': {}, 'legacy': {},
-                 'legacy-strong': {'base': 'legacy', 'Eddy': {'strength': 5}},
-                 'legacy-dn': {'base': 'legacy', 'Denoise': {'strength': 3}}}
-
-
-def test_variants_with_a_base(tmp_path):
-    import yaml
-    (tmp_path / 'Snakefile').write_text(BASE_VARIANTS_SNAKEFILE)
-
-    def run(variants, scenarios, *args):
-        (tmp_path / 'config.yaml').write_text(yaml.safe_dump({'variants': {'prep': variants}, 'scenarios': scenarios}))
-        return subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '--configfile', 'config.yaml', *args],
-                              capture_output=True, text=True, cwd=tmp_path)
-    scenarios = list(BASE_VARIANTS)
-    p = run(BASE_VARIANTS, scenarios)
-    assert p.returncode == 0, p.stdout + p.stderr
-    # legacy-strong shares denoise with legacy; legacy-dn changes Denoise, so has its own
-    assert jobs_run(p).count('denoise') == 2 and jobs_run(p).count('eddy') == 3
-    assert jobs_run(p).count('qsiprep') == 1 and jobs_run(p).count('fod') == 4
-    read = lambda v: (tmp_path / f'results/sub-01/fod({v})/dwi.txt').read_text()
-    assert read('qsiprep') == '01 > qsiprep(1) > fod(1)'
-    assert read('legacy') == '01 > denoise(1) > eddy(1) > bias(1) > fod(1)'
-    assert read('legacy-strong') == '01 > denoise(1) > eddy(5) > bias(1) > fod(1)'
-    assert read('legacy-dn') == '01 > denoise(3) > eddy(1) > bias(1) > fod(1)'
-    assert not (tmp_path / 'results/sub-01/denoise(legacy-strong)').exists()
-
-    # a change to one variant reruns only its own jobs
-    changed = {**BASE_VARIANTS, 'legacy-strong': {'base': 'legacy', 'Eddy': {'strength': 6}}}
-    p = run(changed, scenarios)
-    assert p.returncode == 0, p.stdout + p.stderr
-    assert jobs_run(p) == ['bias', 'eddy', 'everything', 'fod']
-
-    # only a variant with a base: its shared jobs run under the base's name
-    p = run(changed, ['legacy-strong'], '-n', '--forceall')
-    assert p.returncode == 0, p.stdout + p.stderr
-    assert 'stamps/denoise/01/legacy/job' in p.stdout and 'legacy-strong/job' in p.stdout
-
-    # a variant of a variant: the parameters add up
-    deeper = {**BASE_VARIANTS, 'legacy-both': {'base': 'legacy-dn', 'Eddy': {'strength': 7}}}
-    p = run(deeper, ['legacy-both'])
-    assert p.returncode == 0, p.stdout + p.stderr
-    assert read('legacy-both') == '01 > denoise(3) > eddy(7) > bias(1) > fod(1)'
-    assert 'denoise' not in jobs_run(p)   # shared with legacy-dn, which ran before
-
-
-def test_variants_with_a_base_are_checked(tmp_path):
-    import yaml
-    (tmp_path / 'Snakefile').write_text(BASE_VARIANTS_SNAKEFILE)
-
-    def run(variants, snakefile=BASE_VARIANTS_SNAKEFILE):
-        (tmp_path / 'Snakefile').write_text(snakefile)
-        (tmp_path / 'config.yaml').write_text(yaml.safe_dump({'variants': {'prep': variants}, 'scenarios': list(variants)}))
-        p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', '-n', '--configfile', 'config.yaml'],
-                           capture_output=True, text=True, cwd=tmp_path)
-        return p.stdout + p.stderr
-    out = run({**BASE_VARIANTS, 'x': {'base': 'legcy', 'Eddy': {'strength': 2}}})
-    assert "variants.prep.x has base 'legcy', which is not a variant of prep" in out
-    out = run({**BASE_VARIANTS, 'x': {'base': 'y', 'Eddy': {'strength': 2}}, 'y': {'base': 'x', 'Eddy': {'strength': 3}}})
-    assert "variants.prep: the bases form a cycle: x -> y -> x" in out
-    out = run({**BASE_VARIANTS, 'x': {'base': 'legacy'}})
-    assert "variants.prep.x is the same as its base legacy: give it the parameters in which it differs" in out
-    # a class that does not carry the dimension: the variant would change nothing
-    out = run({**BASE_VARIANTS, 'x': {'base': 'legacy', 'Qsiprep': {'strength': 2}}},
-              BASE_VARIANTS_SNAKEFILE.replace("class Qsiprep(Step): pass",
-                                              "class Qsiprep(Step):\n    result_template = 'sub-{subject}/{rule}'"))
-    assert "variants.prep.x sets parameters of Qsiprep, but no rule of class Qsiprep has the wildcard {prep}" in out
-    # a parameter function in a rule that may be shared
-    out = run(BASE_VARIANTS, BASE_VARIANTS_SNAKEFILE.replace("denoise = Denoise()",
-                                                             "denoise = Denoise(strength=lambda wc: 2)"))
-    assert ("Rule denoise (Denoise): parameter strength is a function of the wildcards, but its jobs may be "
-            "shared between variants of prep with a base") in out
-
-
 def test_named_targets(tmp_path):
     # targets made in a loop, named with name=; the first target made stays the default
     loop = ("for s in ['a', 'b']:\n"
@@ -3030,50 +2924,50 @@ def _by_example(tmp_path, case, *args, config=None):
 
 def test_variants_by_example(tmp_path):
     read = lambda case, folder: (tmp_path / f'results/case{case}/{folder}/x.txt').read_text()
+    folders = lambda case, rule: sorted(f.name for f in (tmp_path / f'results/case{case}').iterdir()
+                                        if f.name == rule or f.name.startswith(rule + '('))
     # case 1: one setting at a time
     p, jobs = _by_example(tmp_path, 1)
     assert p.returncode == 0, p.stdout + p.stderr
     assert jobs == {'a': 1, 'b': 1, 'd': 1} and read(1, 'd') == 'a(1) > b(1) > d(1)'
     p, jobs = _by_example(tmp_path, 1, '--config', 'params={"D": {"route": "c"}}')
     assert jobs == {'c': 1, 'd': 1} and read(1, 'd') == 'c(1) > d(1)'
-    # case 2: settings of the last rule
+    # case 2: settings of one rule
     p, jobs = _by_example(tmp_path, 2)
     assert p.returncode == 0, p.stdout + p.stderr
     assert jobs == {'a': 1, 'b': 1, 'd': 2}
-    assert (read(2, 'd(weak)'), read(2, 'd(strong)')) == ('a(1) > b(1) > d(1)', 'a(1) > b(1) > d(5)')
+    assert (read(2, 'd'), read(2, 'd(strong)')) == ('a(1) > b(1) > d(1)', 'a(1) > b(1) > d(5)')
     # case 3: two routes
     p, jobs = _by_example(tmp_path, 3)
     assert p.returncode == 0, p.stdout + p.stderr
     assert jobs == {'a': 1, 'b': 1, 'c': 1, 'd': 2}
-    assert (read(3, 'd(ab)'), read(3, 'd(c)')) == ('a(1) > b(1) > d(1)', 'c(1) > d(1)')
-    # case 4: variants with a base that change earlier rules
+    assert (read(3, 'd'), read(3, 'd(route_c)')) == ('a(1) > b(1) > d(1)', 'c(1) > d(1)')
+    # case 4: presets that change earlier rules
     p, jobs = _by_example(tmp_path, 4)
     assert p.returncode == 0, p.stdout + p.stderr
     assert jobs == {'a': 2, 'b': 3, 'c': 1, 'd': 4}
-    assert [read(4, f'd({v})') for v in ('ab', 'c', 'ab-a5', 'ab-b5')] == [
+    assert [read(4, f) for f in ('d', 'd(route_c)', 'd(a5)', 'd(b5)')] == [
         'a(1) > b(1) > d(1)', 'c(1) > d(1)', 'a(5) > b(1) > d(1)', 'a(1) > b(5) > d(1)']
-    assert sorted(f.name for f in (tmp_path / 'results/case4').iterdir() if f.name.startswith('a(')) == ['a(ab)', 'a(ab-a5)']
-    # case 5: two dimensions, three of the four combinations
+    assert folders(4, 'a') == ['a', 'a(a5)'] and folders(4, 'b') == ['b', 'b(a5)', 'b(b5)']
+    # case 5: combinations of presets
     p, jobs = _by_example(tmp_path, 5)
     assert p.returncode == 0, p.stdout + p.stderr
-    assert jobs == {'a': 1, 'b': 1, 'c': 1, 'd': 3}
-    assert sorted(f.name for f in (tmp_path / 'results/case5').iterdir() if f.name.startswith('d(')) == [
-        'd(ab,strong)', 'd(ab,weak)', 'd(c,weak)']
+    assert jobs == {'a': 1, 'b': 1, 'c': 1, 'd': 4}
+    assert folders(5, 'd') == ['d', 'd(route_c)', 'd(route_c+strong)', 'd(strong)']
+    assert read(5, 'd(route_c+strong)') == 'c(1) > d(5)'
 
 
 def test_variants_by_example_mistakes(tmp_path):
     out = lambda p: p.stdout + p.stderr
-    p, _ = _by_example(tmp_path, 2, '-n', config='variants:\n  level:\n    weak: {}\n    strong: {A: {strength: 5}}\n'
-                                              'scenarios: [weak, strong]\n')
-    assert ('variants.level.strong sets parameters of A, but no rule of class A has the wildcard {level}: add it '
-            'to their result_template') in out(p)
-    p, _ = _by_example(tmp_path, 2, '-n', config='variants:\n  level:\n    weak: {}\n    strong: {D: {strength: 5}}\n'
-                                              'scenarios: [weak, medium]\n')
-    assert 'D: level has no variant medium; its variants are: weak, strong (see variants in the config)' in out(p)
-    p, _ = _by_example(tmp_path, 4, '-n', config='variants:\n  route:\n    ab: {}\n    c: {}\n'
-                                              '    ab-a5: {A: {strength: 5}}\nscenarios: [ab, c, ab-a5]\n')
-    assert ("D.x: switch('route', ...): no case for route='ab-a5'. Add them, or annotate D.x as optional to get None "
-            "for them") in out(p)
+    p, _ = _by_example(tmp_path, 2, '-n', config='presets:\n  strong: {E: {strength: 5}}\nvariants: [[], strong]\n')
+    assert 'presets.strong sets parameters of E, which is neither a rule nor a rule class of this pipeline' in out(p)
+    p, _ = _by_example(tmp_path, 2, '-n', config='presets:\n  strong: {D: {strength: 5}}\nvariants: [[], medium]\n')
+    assert "configure(): variant 'medium': medium is not a preset; the presets are: strong" in out(p)
+    p, _ = _by_example(tmp_path, 3, '-n', config='presets:\n  route_x: {D: {route: x}}\nvariants: [[], route_x]\n')
+    assert "presets.route_x: D.route='x' is not valid" in out(p)
+    p, _ = _by_example(tmp_path, 4, '-n', config='presets:\n  a5: {A: {strength: 5}}\n  a6: {a: {strength: 6}}\n'
+                                              'variants: [[], [a5, a6]]\n')
+    assert 'variant a5+a6: the presets a5, a6 set a.strength to different values (a5: 5, a6: 6)' in out(p)
 
 
 PRESETS_SNAKEFILE = """
@@ -3134,7 +3028,7 @@ everything = target(table)
     assert p.returncode == 0, p.stdout + p.stderr
     assert jobs_run(p).count('table') == 1   # the same job for all variants
     assert (tmp_path / 'results/table/table.txt').read_text().splitlines() == [
-        '_: a(1) > b(1) > d(1)', 'strong_b: a(1) > b(5) > d(1)', 'strong_b,route_c: c(1) > d(1)']
+        '_: a(1) > b(1) > d(1)', 'strong_b: a(1) > b(5) > d(1)', 'strong_b+route_c: c(1) > d(1)']
     # the base variant without its internal value, in the log and in name patterns
     assert (tmp_path / 'logs/d.log').read_text().startswith('"d(D)" started at')
     assert (tmp_path / 'logs/d(strong_b).log').read_text().startswith('"d(D)<presets=strong_b>" started at')
@@ -3165,7 +3059,7 @@ def test_presets(tmp_path):
     assert jobs == ['b', 'c', 'd', 'd']   # b(strong_b), c, d(strong_b), d(route_c)
     assert read('b(strong_b)') == 'a(1) > b(5)' and read('d(strong_b)') == 'a(1) > b(5) > d(1)'
     assert read('d(route_c)') == 'c(1) > d(1)'
-    assert not (tmp_path / 'results/d(strong_b,route_c)').exists()   # the same job as d(route_c)
+    assert not (tmp_path / 'results/d(strong_b+route_c)').exists()   # the same job as d(route_c)
     assert (tmp_path / 'logs/d(strong_b).log').exists()
     assert json.loads(read('d(strong_b)', 'presets.json')) == {'strong_b': {'B': {'strength': 5}}}
     assert json.loads(read('d(route_c)', 'presets.json')) == {'route_c': {'D': {'route': 'c'}}}
@@ -3182,7 +3076,7 @@ def test_presets(tmp_path):
         return p.stdout + p.stderr
     assert ('presets.x sets parameters of E, which is neither a rule nor a rule class of this pipeline'
             in out('presets:\n  x: {E: {strength: 2}}\nvariants: [[], x]\n'))
-    assert ('variant x,y: the presets x, y set b.strength to different values (x: 2, y: 3)'
+    assert ('variant x+y: the presets x, y set b.strength to different values (x: 2, y: 3)'
             in out('presets:\n  x: {B: {strength: 2}}\n  y: {b: {strength: 3}}\nvariants: [[], [x, y]]\n'))
     assert ("configure(): variant ['x', 'z']: z is not a preset; the presets are: x"
             in out('presets:\n  x: {B: {strength: 2}}\nvariants: [[], [x, z]]\n'))
@@ -3320,18 +3214,20 @@ def test_variants_example(tmp_path):
     p = subprocess.run([sys.executable, '-m', 'snakemake', '-c4'], cwd=tmp_path, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout + p.stderr
     rows = json.loads((tmp_path / 'results/compare/comparison.json').read_text())
-    assert [(r['scenario'], r['method'], r['cutoff'], r['labels']) for r in rows if r['subject'] == '01'] == [
-        ('qsiprep,csd', 'csd', 0.1, 'qsiprep'),        # defaults
-        ('qsiprep,ss3t', 'ss3t', 0.06, 'qsiprep'),     # the parameters of variant ss3t
-        ('legacy,csd', 'csd', 0.1, 'legacy')]          # switch('prep') chose t1_resample
+    assert [(r['variant'], r['method'], r['cutoff'], r['labels']) for r in rows if r['subject'] == '01'] == [
+        ('_', 'csd', 0.1, 'qsiprep'),            # the base variant: the defaults
+        ('ss3t', 'ss3t', 0.06, 'qsiprep'),       # the parameters of preset ss3t
+        ('legacy', 'csd', 0.1, 'legacy')]        # preset legacy: switch('route') chose t1_resample
     ran = jobs_run(p)
-    # shared jobs run once: qsiprep for two scenarios, slant once per preprocessing
+    # shared jobs run once: qsiprep and slant serve the base variant and ss3t
     assert ran.count('qsiprep') == 2 and ran.count('t1_resample') == 2 and ran.count('slant') == 4
-    assert ran.count('tckgen') == 6
-    assert (tmp_path / 'logs/sub-01_tckgen(qsiprep,ss3t).log').exists()
-    # changing a variant's parameter reruns its jobs, and only those
+    assert ran.count('dwi_fod') == 6 and ran.count('tckgen') == 6
+    assert (tmp_path / 'logs/sub-01_tckgen(ss3t).log').exists() and (tmp_path / 'logs/sub-01_slant.log').exists()
+    assert not (tmp_path / 'logs/sub-01_slant(ss3t).log').exists()
+    # changing a preset's parameter reruns its jobs, and only those
     p = subprocess.run([sys.executable, '-m', 'snakemake', '-c4', '-n', '--config',
-                        'variants={"fod": {"csd": {}, "ss3t": {"DwiFod": {"method": "ss3t"}, "Tckgen": {"cutoff": 0.05}}}}'],
+                        'presets={"ss3t": {"DwiFod": {"method": "ss3t"}, "Tckgen": {"cutoff": 0.05}}, '
+                        '"legacy": {"Slant": {"route": "legacy"}}}'],
                        cwd=tmp_path, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout + p.stderr
     assert jobs_run(p) == ['compare', 'everything', 'tckgen', 'tckgen']
@@ -3361,34 +3257,11 @@ def _variant_rules():
     return Prep, Fod, Plain
 
 
-def _builder_with(variants, **rules):
+def test_old_variants_form_is_refused():
     import snakeplusplus
-    snakeplusplus.configure(dict(logs='logs', results='results'), variants=variants)
-    builder = snakeplusplus._get_builder()
-    return builder._collect_rules(rules)
-
-
-def test_variants_are_checked():
-    Prep, Fod, Plain = _variant_rules()
-    ok = {'fod': {'csd': {}, 'ss3t': {'Fod': {'method': 'ss3t'}}}}
-    rules = _builder_with(ok, fod=Fod(), fod_fixed=Fod(method='msmt'))
-    by_variant = rules['fod']._snake_params['method']
-    assert by_variant(dict(subject='01', fod='ss3t')) == 'ss3t' and by_variant(dict(subject='01', fod='csd')) == 'csd'
-    assert rules['fod_fixed']._snake_params['method'] == 'msmt'    # the constructor has priority
-    with pytest.raises(ValueError, match=r"variants.fod.ss3t sets parameters of Plain, but no rule of class Plain has the wildcard \{fod\}"):
-        _builder_with({'fod': {'ss3t': {'Plain': {'method': 'y'}}}}, fod=Fod(), plain=Plain())
-    with pytest.raises(ValueError, match="variants.fod.ss3t sets parameters of Missing, but no rule of this pipeline has that class"):
-        _builder_with({'fod': {'ss3t': {'Missing': {'method': 'y'}}}}, fod=Fod())
-    with pytest.raises(ValueError, match="variants.fod.ss3t sets Fod.metod, but Fod has no such parameter"):
-        _builder_with({'fod': {'ss3t': {'Fod': {'metod': 'y'}}}}, fod=Fod())
-    with pytest.raises(ValueError, match=r"variants.fod.ss3t: Fod.lmax='many' is not valid"):
-        _builder_with({'fod': {'ss3t': {'Fod': {'lmax': 'many'}}}}, fod=Fod())
-    with pytest.raises(ValueError, match=r"variants.tracking: no rule has the wildcard \{tracking\}"):
-        _builder_with({'tracking': {'tckgen': {}}}, fod=Fod())
-    # foreach: values of a dimension must be variants
-    _builder_with(ok, fod=Fod())
-    with pytest.raises(ValueError, match="fod has no variant sst3; its variants are: csd, ss3t"):
-        Fod().foreach(subject=['01']).foreach([dict(fod='sst3')])
+    with pytest.raises(ValueError, match=r"configure\(\): variants are combinations of presets now"):
+        snakeplusplus.configure(dict(logs='logs', results='results'),
+                                variants={'fod': {'csd': {}, 'ss3t': {'Fod': {'method': 'ss3t'}}}})
 
 
 def test_foreach_partial():
@@ -3410,7 +3283,7 @@ def test_switch_is_checked():
     import snakeplusplus
     from snakeplusplus import SnakeRule, Field, switch
     from typing import Literal
-    snakeplusplus.configure(dict(logs='logs', results='results'), variants={'prep': {'qsiprep': {}, 'legacy': {}}})
+    snakeplusplus.configure(dict(logs='logs', results='results'))
     Prep, Fod, Plain = _variant_rules()
 
     class Other(SnakeRule):
@@ -3435,10 +3308,7 @@ def test_switch_is_checked():
     Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('t1w')}))
     SlantOptional().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))     # False: None
     Slant().set_input(t1w=switch('mode', {'fast': a.get_output('t1w'), 'slow': b.get_output('t1w')}))
-    with pytest.raises(TypeError, match=r"no case for prep='legacy'. Add them, or annotate Slant.t1w as optional"):
-        Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w')}))
-    with pytest.raises(TypeError, match=r"prep cannot be 'qsiprp'; its values are: 'qsiprep', 'legacy'"):
-        SlantOptional().set_input(t1w=switch('prep', {'qsiprp': a.get_output('t1w')}))
+    Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w')}))   # a wildcard's values are not known
     # a parameter switch is checked when the pipeline is built, against the values in use
     r = Slant().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))
     r._configure('slant', {})
