@@ -32,7 +32,7 @@ __all__ = [
     # what SnakeRule.run() receives
     'JobMonitor', 'JobResult', 'JobLoop', 'JobError',
     # Snakefile functions
-    'configure', 'target', 'build', 'switch',
+    'configure', 'target', 'build',
 ]
 
 
@@ -694,6 +694,60 @@ class SnakeRule:
                     raise ValueError(f"{type(self).__name__}: invalid value for parameter {key!r}.\n{e}") from None
 
 
+    def get_param(self, name):
+        """This rule's parameter `name`, per job: for a loop in this rule's own inputs whose values
+        come from the parameter, so that a preset can change which jobs it covers, e.g.
+
+            package = TractsPackage()
+            tract_loop = track.foreach(tract=package.get_param('tracts'))
+            package.set_input(amplitudes=tract_loop.get_output('amplitudes'))
+        """
+        fields = self.ParamModel.model_fields
+        if name not in fields:
+            raise TypeError(f"{type(self).__name__}.get_param({name!r}): it has no such parameter; its "
+                            f"parameters are: {', '.join(fields) or 'none'}")
+        return ParamPromise(self, name)
+
+
+    def switch(self, name, cases=None, **keywords):
+        """A connection for an input of this rule that depends on its wildcard or parameter `name`:
+        for each job, the case for its value. A value without a case gives None, if the input
+        admits it. E.g.
+
+            slant = Slant()
+            slant.set_input(t1w=slant.switch('route', {'qsiprep': qsiprep.get_output('t1w'),
+                                                       'legacy': t1_resample.get_output('t1w')}))
+
+        Checked when the Snakefile is loaded: `name` must be a wildcard or a parameter of this
+        rule, every case must fit the input's type, and every value that a `bool` or `Literal`
+        parameter can have in this configuration (see presets and variants in `configure()`)
+        needs a case, unless the input admits None. Each job depends only on the case it uses.
+        """
+        _check_switch_args(name, cases, keywords)
+        return Switch(name, cases, _owner=self)
+
+
+    def _check_param_loops(self):
+        """A loop whose values come from a parameter of this rule: the values that the parameter has
+        in this configuration must be a list of wildcard values, in each variant."""
+        for key, wildcard, promise in getattr(self, '_param_loops', []):
+            builder = _builder
+            variants = builder.variant_values if builder is not None and builder.preset_mode else [None]
+            for variant in variants:
+                try:
+                    values = promise(_Wildcards({} if variant is None else {PRESETS: variant}))
+                except Exception:
+                    continue  # a function of other wildcards: checked when the jobs are known
+                where = f"{type(self).__name__}.{key}: the loop over {wildcard} from {promise!r}"
+                if variant not in (None, BASE_VARIANT):
+                    where += f" in variant {variant}"
+                if isinstance(values, (str, bytes)) or not isinstance(values, (list, tuple)):
+                    raise TypeError(f"{where} needs a list of values, got {values!r}")
+                bad = [v for v in values if not str(v) or '/' in str(v)]
+                if bad:
+                    raise ValueError(f"{where}: {bad[0]!r} is not a valid wildcard value")
+
+
     def reuse_from(self, folder, logs='logs', instance=None):
         """Take the results of this rule's jobs from another pipeline where it has them, strictly
         read-only, and run only the other jobs here, e.g.
@@ -786,6 +840,14 @@ class SnakeRule:
                 value = value.get_output()
                 inputs[key] = value
 
+            for wildcard, promise in _param_promises(value):
+                if promise.rule is not self:
+                    raise TypeError(
+                        f"{type(self).__name__}.{key}: the loop over {wildcard} takes its values from "
+                        f"{promise!r}, a parameter of another rule; only that rule's own jobs have a value "
+                        f"for it, so such a loop can only be an input of that rule")
+                self.__dict__.setdefault('_param_loops', []).append((key, wildcard, promise))
+
             if isinstance(value, Switch):
                 inputs[key] = self._connect_switch(key, value, expected_type)
             elif isinstance(value, OutputPromise):
@@ -794,8 +856,8 @@ class SnakeRule:
                 raise TypeError(
                     f"{type(self).__name__}.{key}: this is Snakemake's {_is_snakemake_helper(value)}(), whose choice "
                     f"is only known when the job runs. For a connection chosen by a wildcard or a parameter, "
-                    f"checked when the Snakefile is loaded, use snakeplusplus's switch(), e.g. "
-                    f"switch('prep', {{'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')}})")
+                    f"checked when the Snakefile is loaded, use this rule's switch(), e.g. "
+                    f"rule.switch('route', {{'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')}})")
             elif _is_input_function(value):
                 # input function, its result is only known at run time
                 pass
@@ -848,6 +910,10 @@ class SnakeRule:
         the input admits None."""
         cls, name = type(self).__name__, switch_.name
         where = f"{cls}.{key}: switch({name!r}, ...)"
+        if switch_._owner is not None and switch_._owner is not self:
+            raise TypeError(f"{where}: this is {type(switch_._owner).__name__}'s switch(), on its own {name}; "
+                            f"an input of {cls} needs {cls}'s: rule.switch({name!r}, ...) on the rule that "
+                            f"receives it")
         is_wildcard = name in self._wildcard_names()
         fields = self.ParamModel.model_fields
         if is_wildcard and name in fields:
@@ -1796,41 +1862,59 @@ class SnakeRule:
 
 
 class Switch:
-    """A connection chosen per job, see `switch()`."""
-    def __init__(self, name, cases, _is_wildcard=None, _optional=None):
+    """A connection chosen per job, see `SnakeRule.switch()`."""
+    def __init__(self, name, cases, _is_wildcard=None, _optional=None, _owner=None):
         self.name = name
         self.cases = dict(cases)
         self._is_wildcard = _is_wildcard
         self._optional = _optional
+        self._owner = _owner  # the rule whose switch() made it
 
     def __repr__(self):
         return f"switch({self.name!r}, {{{', '.join(f'{v!r}: ...' for v in self.cases)}}})"
 
 
-def switch(name, cases=None, **keywords):
-    """A connection that depends on a wildcard or a parameter of the receiving rule: for each job,
-    the case for its value. A value without a case gives None, if the input admits it.
-
-    Example:
-        ```python
-        slant = Slant().set_input(t1w=switch('prep', {'qsiprep': qsiprep.get_output('t1w'),
-                                                      'legacy': t1_resample.get_output('t1w')}))
-        fit = Fit().set_input(extra=switch('use_alt', {True: expensive.get_output('x')}))
-        ```
-
-    Checked when the Snakefile is loaded: `name` must be a wildcard or a parameter of the
-    receiving rule, every case must fit the input's type, and every value that can occur needs
-    a case, unless the input admits None. This is checked for a `bool` parameter and a parameter
-    of type `Literal[...]`, for the values this configuration can give it (see presets and
-    variants in `configure()`); a wildcard's values are not known in advance. Each
-    job depends only on the case it uses: Snakemake does not run the others for it.
-    """
+def _check_switch_args(name, cases, keywords):
     if not isinstance(name, str) or not name:
         raise TypeError(f"switch() takes the name of a wildcard or a parameter, then the cases; got {name!r}")
     if keywords or not isinstance(cases, dict) or not cases:
         raise TypeError(f"switch({name!r}, ...) takes the cases as a dict, value -> connection, e.g. "
                         f"switch({name!r}, {{'a': rule_a.get_output('x'), 'b': rule_b.get_output('x')}})")
-    return Switch(name, cases)
+
+
+class ParamPromise:
+    """The value of a parameter of a rule, per job of that rule, as `rule.get_param(name)` returns
+    it: for a loop in that rule's own inputs whose values come from the parameter, e.g.
+    `track.foreach(tract=package.get_param('tracts'))`. The value is the job's own, so presets can
+    change it per variant."""
+    def __init__(self, rule, name):
+        self.rule = rule
+        self.name = name
+
+    def __call__(self, wildcards):
+        value = self.rule._snake_params.get(self.name)
+        return value(wildcards) if callable(value) else value
+
+    @property
+    def __name__(self):
+        return repr(self)
+
+    def __repr__(self):
+        return f"{type(self.rule).__name__}.get_param({self.name!r})"
+
+
+def _param_promises(value):
+    """The ParamPromises in the loops of a connection, also in the cases of a switch."""
+    if isinstance(value, Switch):
+        for case in value.cases.values():
+            yield from _param_promises(case)
+        return
+    if isinstance(value, OutputPromise):
+        value = value.rule_or_loop
+    if isinstance(value, LoopPromise):
+        for level in value.levels:
+            if level[0] == 'values' and isinstance(level[2], ParamPromise):
+                yield level[1], level[2]
 
 
 def _is_snakemake_helper(value):
@@ -1923,8 +2007,9 @@ class OutputPromise:
         input is None, so it must be annotated as optional, e.g. `Path | None`. The parameters are
         those of the receiving rule; this is checked in its set_input().
 
-        Kept for compatibility: `switch()` is preferred, which also chooses by wildcard, and
-        between several connections. `x.when(use_alt=True)` is `switch('use_alt', {True: x})`."""
+        Kept for compatibility: the receiving rule's `switch()` is preferred, which also chooses by
+        wildcard, and between several connections. `x.when(use_alt=True)` is
+        `fit.switch('use_alt', {True: x})`."""
         if not params:
             raise TypeError("when() needs at least one parameter, e.g. when(use_alt=True)")
         return OutputPromise(self.rule_or_loop, self.key, self.parser, self.select, {**self.condition, **params})
@@ -2708,6 +2793,7 @@ class PipelineBuilder:
             self._check_presets(passed)
         for rule in passed.values():
             rule._check_param_switches()
+            rule._check_param_loops()
 
         # parameters for a class that no rule has and that the Snakefile does not know either: most
         # likely a typo, which would go unnoticed. A class that the Snakefile imports but does not

@@ -24,9 +24,9 @@ wildcards of the receiving rule. Both are checked when the Snakefile is loaded; 
 
 ## A different rule per wildcard or parameter
 
-`switch('prep', {'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')})`
+`slant.switch('route', {'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')})`
 takes the input from another rule depending on the job's wildcard or parameter, and
-`switch('use_alt', {True: expensive.get_output('x')})` connects an input only for jobs with
+`fit.switch('use_alt', {True: expensive.get_output('x')})` connects an input only for jobs with
 `use_alt=True`; see [Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch).
 
 ## Files that a checkpoint found

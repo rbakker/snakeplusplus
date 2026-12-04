@@ -2,7 +2,7 @@
 configfile: 'case2.yaml'
 from pathlib import Path
 import snakeplusplus
-from snakeplusplus import target, switch
+from snakeplusplus import target
 from steps import Step
 snakeplusplus.configure(dict(logs='logs/case2', results='results/case2'), config.get('params'),
                         presets=config.get('presets'), variants=config.get('variants'))

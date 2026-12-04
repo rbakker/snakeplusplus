@@ -27,6 +27,7 @@ The examples on this page come from a small study with subjects and sessions, in
 | `foreach([dict(subject='01', session='b'), ...])` | these combinations of wildcards |
 | `foreach(function)` | the dicts that `function(wildcards)` returns |
 | `foreach(dicts, partial=True)` | these dicts, reduced to the rule's wildcards, without duplicates: for dicts that describe more than this rule |
+| `foreach(tract=package.get_param('tracts'))` | the values of a parameter of the receiving rule, per job, so that a preset can change them; see [Loops over a parameter](connecting.md#loops-over-a-parameter-get_param) |
 | `foreach_variant()` | all variants of the config; see [Compare pipeline variants](../how-to/variants.md#comparing-the-variants) |
 | `foreach(subject=find.get_output('subjects'))`, `foreach(find.get_output('sessions'))` | the values, or the dicts, that a checkpoint produced; see [Checkpoints](#checkpoints) |
 

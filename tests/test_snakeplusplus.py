@@ -2976,7 +2976,7 @@ import json
 from pathlib import Path
 from typing import Literal
 import snakeplusplus
-from snakeplusplus import target, switch, Field
+from snakeplusplus import target, Field
 from steps import Step
 snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'),
                         variants=config.get('variants'), presets=config.get('presets'))
@@ -3000,7 +3000,8 @@ class D(Step):
 a = A()
 b = B().set_input(x=a.get_output('x'))
 c = C()
-d = D().set_input(x=switch('route', {'ab': b.get_output('x'), 'c': c.get_output('x')}))
+d = D()
+d.set_input(x=d.switch('route', {'ab': b.get_output('x'), 'c': c.get_output('x')}))
 everything = target(d)
 snakeplusplus.build(locals())
 """
@@ -3033,6 +3034,86 @@ everything = target(table)
     assert (tmp_path / 'logs/d.log').read_text().startswith('"d(D)" started at')
     assert (tmp_path / 'logs/d(strong_b).log').read_text().startswith('"d(D)<presets=strong_b>" started at')
     assert 'logs/d[(presets)].log' in (tmp_path / 'results/everything/diagram.html').read_text()
+
+
+PARAM_LOOP_SNAKEFILE = """
+configfile: 'config.yaml'
+import json
+from pathlib import Path
+from typing import Literal
+import snakeplusplus
+from snakeplusplus import SnakeRule, Field, JobLoop, target
+from steps import Step
+snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'),
+                        presets=config.get('presets'), variants=config.get('variants'))
+
+class Track(Step):
+    result_template = '{tract}'
+class Package(SnakeRule):
+    class InputModel:
+        tracks: JobLoop[Path]
+    class ParamModel:
+        tracts: list[str] = ['AF', 'CST', 'SLF2']
+    class OutputModel:
+        listing: Path = Field('tracts.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.listing.write_text(' '.join(wc.tract for wc, _ in input.tracks.items()))
+
+track = Track()
+package = Package()
+tract_loop = track.foreach(tract=package.get_param('tracts'))
+package.set_input(tracks=tract_loop.get_output('x'))
+everything = target(package)
+snakeplusplus.build(locals())
+"""
+
+
+def test_loop_over_a_parameter(tmp_path):
+    shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
+    (tmp_path / 'Snakefile').write_text(PARAM_LOOP_SNAKEFILE)
+
+    def run(config, *args, snakefile=PARAM_LOOP_SNAKEFILE):
+        (tmp_path / 'Snakefile').write_text(snakefile)
+        (tmp_path / 'config.yaml').write_text(config)
+        p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args], cwd=tmp_path, capture_output=True, text=True)
+        return p, sorted(j for j in jobs_run(p) if j != 'everything')
+    # a preset narrows the loop: the 'fewer' variant only asks for SLF2's job (shared with the base variant)
+    p, jobs = run('presets:\n  fewer: {Package: {tracts: [SLF2]}}\nvariants: [[], fewer]\n')
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs == ['package', 'package', 'track', 'track', 'track']
+    assert (tmp_path / 'results/package/tracts.txt').read_text() == 'AF CST SLF2'
+    assert (tmp_path / 'results/package(fewer)/tracts.txt').read_text() == 'SLF2'
+    # only the variant with fewer tracts: the other tracks are not run
+    (tmp_path / 'results').rename(tmp_path / 'old_results')
+    p, jobs = run('presets:\n  fewer: {Package: {tracts: [SLF2]}}\nvariants: [fewer]\n', '--forceall')
+    assert jobs == ['package', 'track']
+    # mistakes, when the Snakefile is loaded
+    p, _ = run('presets:\n  bad: {Package: {tracts: SLF2}}\nvariants: [[], bad]\n', '-n')
+    assert "Package.tracts" in p.stdout + p.stderr and p.returncode != 0   # not a list: refused by its type
+    other = PARAM_LOOP_SNAKEFILE.replace("package.set_input(tracks=tract_loop.get_output('x'))",
+                                         "package.set_input(tracks=tract_loop.get_output('x'))\n"
+                                         "other = Package().set_input(tracks=tract_loop.get_output('x'))")
+    p, _ = run('presets: {}\nvariants: [[]]\n', '-n', snakefile=other)
+    assert ("Package.tracks: the loop over tract takes its values from Package.get_param('tracts'), a parameter "
+            "of another rule") in p.stdout + p.stderr
+    p, _ = run('presets: {}\nvariants: [[]]\n', '-n',
+               snakefile=PARAM_LOOP_SNAKEFILE.replace("get_param('tracts')", "get_param('tract')"))
+    assert "Package.get_param('tract'): it has no such parameter; its parameters are: tracts" in p.stdout + p.stderr
+
+
+def test_switch_as_a_method(tmp_path):
+    shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
+    snakefile = PRESETS_SNAKEFILE   # uses d.switch()
+    assert "d.set_input(x=d.switch(" in snakefile
+    (tmp_path / 'Snakefile').write_text(snakefile)
+    (tmp_path / 'config.yaml').write_text('presets:\n  route_c: {D: {route: c}}\nvariants: [[], route_c]\n')
+    p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1'], cwd=tmp_path, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (tmp_path / 'results/d(route_c)/x.txt').read_text() == 'c(1) > d(1)'
+    # another rule's switch is refused
+    (tmp_path / 'Snakefile').write_text(snakefile.replace("d.set_input(x=d.switch(", "d.set_input(x=c.switch("))
+    p = subprocess.run([sys.executable, '-m', 'snakemake', '-n'], cwd=tmp_path, capture_output=True, text=True)
+    assert "D.x: switch('route', ...): this is C's switch(), on its own route; an input of D needs D's" in p.stdout + p.stderr
 
 
 def test_presets(tmp_path):
@@ -3133,7 +3214,7 @@ configfile: 'config.yaml'
 from pathlib import Path
 from typing import Literal
 import snakeplusplus
-from snakeplusplus import target, switch
+from snakeplusplus import target
 from steps import Step
 snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'),
                         variants=config.get('variants'), presets=config.get('presets'))
@@ -3149,7 +3230,8 @@ class AnatRoute(Step):
 
 legacy = Legacy()
 CASES
-anat_route = AnatRoute().set_input(x=switch('route', cases))
+anat_route = AnatRoute()
+anat_route.set_input(x=anat_route.switch('route', cases))
 everything = target(anat_route)
 snakeplusplus.build(locals())
 """
@@ -3281,7 +3363,7 @@ def test_foreach_partial():
 
 def test_switch_is_checked():
     import snakeplusplus
-    from snakeplusplus import SnakeRule, Field, switch
+    from snakeplusplus import SnakeRule, Field
     from typing import Literal
     snakeplusplus.configure(dict(logs='logs', results='results'))
     Prep, Fod, Plain = _variant_rules()
@@ -3305,37 +3387,41 @@ def test_switch_is_checked():
             t1w: Path | None = None
 
     a, b = Prep(), Other()
-    Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('t1w')}))
-    SlantOptional().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))     # False: None
-    Slant().set_input(t1w=switch('mode', {'fast': a.get_output('t1w'), 'slow': b.get_output('t1w')}))
-    Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w')}))   # a wildcard's values are not known
+
+    def _switched(rule, name, cases):   # an input connected with the rule's own switch
+        return rule.set_input(t1w=rule.switch(name, cases))
+
+    _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('t1w')})
+    _switched(SlantOptional(), 'use_alt', {True: a.get_output('t1w')})     # False: None
+    _switched(Slant(), 'mode', {'fast': a.get_output('t1w'), 'slow': b.get_output('t1w')})
+    _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w')})   # a wildcard's values are not known
     # a parameter switch is checked when the pipeline is built, against the values in use
-    r = Slant().set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))
+    r = _switched(Slant(), 'use_alt', {True: a.get_output('t1w')})
     r._configure('slant', {})
     with pytest.raises(TypeError, match=r"no case for use_alt=False"):
         r._check_param_switches()
-    r = Slant(use_alt=True).set_input(t1w=switch('use_alt', {True: a.get_output('t1w')}))
+    r = _switched(Slant(use_alt=True), 'use_alt', {True: a.get_output('t1w')})
     r._configure('slant', {})
     r._check_param_switches()   # use_alt is always True here
     with pytest.raises(TypeError, match=r"mode cannot be 'medium'"):
-        SlantOptional().set_input(t1w=switch('mode', {'medium': a.get_output('t1w')}))
+        _switched(SlantOptional(), 'mode', {'medium': a.get_output('t1w')})
     with pytest.raises(TypeError, match=r"switch\('hemi', ...\): hemi is neither a wildcard nor a parameter of Slant"):
-        Slant().set_input(t1w=switch('hemi', {'L': a.get_output('t1w')}))
+        _switched(Slant(), 'hemi', {'L': a.get_output('t1w')})
     with pytest.raises(TypeError, match=r"Type mismatch: Other.n produces int, but Slant.t1w expects Path"):
-        Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('n')}))
+        _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('n')})
     with pytest.raises(TypeError, match=r"the case 'legacy' is None, but Slant.t1w does not admit None"):
-        Slant().set_input(t1w=switch('prep', {'qsiprep': a.get_output('t1w'), 'legacy': None}))
+        _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w'), 'legacy': None})
     with pytest.raises(TypeError, match=r"takes the cases as a dict"):
-        switch('prep', qsiprep=a.get_output('t1w'))
+        Slant().switch('prep', qsiprep=a.get_output('t1w'))
     from snakemake.ioutils import branch
-    with pytest.raises(TypeError, match=r"this is Snakemake's branch\(\).*use snakeplusplus's switch\(\)"):
+    with pytest.raises(TypeError, match=r"this is Snakemake's branch\(\).*use this rule's switch\(\)"):
         Slant().set_input(t1w=branch(lambda wc: True, then='a.nii', otherwise='b.nii'))
 
 
 SWITCH_PARAM_SNAKEFILE = """
 from pathlib import Path
 import snakeplusplus
-from snakeplusplus import SnakeRule, target, Field, switch
+from snakeplusplus import SnakeRule, target, Field
 snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params', {}))
 
 class Expensive(SnakeRule):
@@ -3355,7 +3441,8 @@ class Fit(SnakeRule):
         output.out.write_text(input.extra.read_text() if input.extra else 'plain')
 
 expensive = Expensive()
-fit = Fit().set_input(extra=switch('use_alt', {True: expensive.get_output('x')}))
+fit = Fit()
+fit.set_input(extra=fit.switch('use_alt', {True: expensive.get_output('x')}))
 everything = target(fit)
 snakeplusplus.build(locals())
 """

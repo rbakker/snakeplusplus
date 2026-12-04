@@ -3,7 +3,7 @@ configfile: 'case4.yaml'
 from pathlib import Path
 from typing import Literal
 import snakeplusplus
-from snakeplusplus import target, switch
+from snakeplusplus import target
 from steps import Step
 snakeplusplus.configure(dict(logs='logs/case4', results='results/case4'), config.get('params'),
                         presets=config.get('presets'), variants=config.get('variants'))
@@ -22,7 +22,8 @@ class D(Step):
 a = A()
 b = B().set_input(x=a.get_output('x'))
 c = C()
-d = D().set_input(x=switch('route', {'ab': b.get_output('x'), 'c': c.get_output('x')}))
+d = D()
+d.set_input(x=d.switch('route', {'ab': b.get_output('x'), 'c': c.get_output('x')}))
 everything = target(d)
 # --8<-- [end:pipeline]
 

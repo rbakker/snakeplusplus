@@ -54,7 +54,7 @@ A target runs all variants of the config: `target(compare)` is enough.
 ## Different rules: a switch on a parameter
 
 Where variants differ in rules, e.g. two preprocessing pipelines, a parameter chooses between
-them with `switch()`, and a preset sets that parameter:
+them with the rule's `switch()`, and a preset sets that parameter:
 
 ```python
 --8<-- "examples/variants/Snakefile:connections"
@@ -65,6 +65,26 @@ of `slant(legacy)` takes its input from `t1_resample`; Snakemake only runs the r
 uses. The switch needs a case for each value that the parameter can have in this configuration,
 so a pipeline that only creates the rules of the routes it uses only needs their cases; see
 [Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch).
+
+## A variant with fewer jobs
+
+A preset can also change which jobs a loop covers, if the loop takes its values from a parameter
+of the rule that receives it, with `get_param()`; e.g. a variant that tracks only one tract:
+
+```python
+package = TractsPackage()
+tract_loop = track.foreach(tract=package.get_param('tracts'))
+package.set_input(amplitudes=tract_loop.get_output('amplitudes'))
+```
+
+```yaml
+presets:
+  finsler: {TrackRoute: {route: finsler}, TractsPackage: {tracts: [SLF2]}}
+```
+
+The `finsler` variant's package asks only for SLF2's jobs, so only those run with the Finsler
+route; the other variants keep the full list. See [Loops over a
+parameter](../concepts/connecting.md#loops-over-a-parameter-get_param).
 
 ## Comparing the variants
 

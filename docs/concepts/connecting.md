@@ -120,13 +120,15 @@ Split did not produce 'tracts' for hemi=X (it made: L, R; log-file: logs/sub-01_
 
 ## Connections chosen per job: `switch()`
 
-`switch()` chooses a connection per job, by a parameter or a wildcard of the receiving rule. By a
-parameter, e.g. a preprocessing route, which a [preset](../how-to/variants.md) can set per
-pipeline variant:
+A rule's `switch()` chooses a connection for one of its inputs per job, by its own parameter or
+wildcard. Since it names the rule, the rule is created first, and connected in a second
+statement. By a parameter, e.g. a preprocessing route, which a [preset](../how-to/variants.md)
+can set per pipeline variant:
 
 ```python
-slant = Slant().set_input(t1w=switch('route', {'qsiprep': qsiprep.get_output('t1w'),
-                                               'legacy': t1_resample.get_output('t1w')}))
+slant = Slant()
+slant.set_input(t1w=slant.switch('route', {'qsiprep': qsiprep.get_output('t1w'),
+                                           'legacy': t1_resample.get_output('t1w')}))
 ```
 
 Or an input that is only needed for an alternative method that takes long to compute:
@@ -138,14 +140,16 @@ class Fit(SnakeRule):
     class InputModel:
         extra: Path | None = None
 
-fit = Fit().set_input(extra=switch('use_alt', {True: expensive.get_output('x')}))
+fit = Fit()
+fit.set_input(extra=fit.switch('use_alt', {True: expensive.get_output('x')}))
 ```
 
 Each job depends only on the case it uses: for a job whose `use_alt` is not `True`, the
 `expensive` job is not run, and `input.extra` is `None`. A parameter's value is the job's final
 one: from a preset, the constructor, the config or the default. Changing it reruns the job, as
-any parameter change does. By a wildcard, e.g. `switch('hemi', {'L': …, 'R': …})`, the case
-follows the job's wildcard value.
+any parameter change does. By a wildcard, e.g. `fod.switch('hemi', {'L': …, 'R': …})`, the case
+follows the job's wildcard value. Another rule's switch is refused: only this rule's jobs have
+its parameters and wildcards.
 
 When the Snakefile is loaded, snakeplusplus checks:
 
@@ -167,10 +171,29 @@ Slant.t1w as optional to get None for them
 The cases are a dict, so that any value can be a case: `True`, a number, or a name with a dash.
 In the diagram, each case is a dashed arrow, labelled with its value.
 
-`when()` is the older form of a switch on parameters, kept for compatibility:
-`expensive.get_output('x').when(use_alt=True)` is `switch('use_alt', {True: expensive.get_output('x')})`.
+`when()` on a connection is an older form, kept for compatibility:
+`expensive.get_output('x').when(use_alt=True)` is `fit.switch('use_alt', {True: expensive.get_output('x')})`.
 Snakemake's own `branch()` chooses only when the job runs; given to `set_input()`, it is refused
 with a pointer to `switch()`.
+
+## Loops over a parameter: `get_param()`
+
+A rule's `get_param()` gives its parameter per job, for a loop in its own inputs whose values come
+from that parameter. Then a [preset](../how-to/variants.md) can change which jobs the loop covers,
+e.g. track only some tracts in one variant:
+
+```python
+package = TractsPackage()
+tract_loop = track.foreach(tract=package.get_param('tracts'))   # the tracts in package's parameter
+package.set_input(definitions=tract_loop.get_output('definition'),
+                  amplitudes=tract_loop.get_output('amplitudes'))
+```
+
+Each job of `package` loops over its own value of `tracts`; with a preset `{TractsPackage: {tracts:
+[SLF2]}}`, that variant's package only asks for SLF2's jobs. All inputs that use `tract_loop`
+cover the same tracts. When the Snakefile is loaded, snakeplusplus checks that the parameter
+exists, that the loop is an input of that same rule, and that the parameter is a list of
+wildcard values in each variant.
 
 ## What a job receives
 

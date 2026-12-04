@@ -93,12 +93,15 @@ the Snakefile and in `config/config.yaml`, the entries of `config/samples.json`,
   pass two wildcards to one `foreach()`: that is an error, since it could mean all combinations
   or pairs. `a.where(subject='01')` is a single job. A list of dicts with more keys than the
   rule's wildcards needs `foreach(dicts, partial=True)`.
-- A different upstream rule per parameter or wildcard: `switch('route', {'a': x.get_output('t1w'),
-  'b': y.get_output('t1w')})`; prefer it to `when()`, which is kept for compatibility.
+- A different upstream rule per parameter or wildcard: the receiving rule's switch, e.g.
+  `slant = Slant()` then `slant.set_input(t1w=slant.switch('route', {'a': x.get_output('t1w'),
+  'b': y.get_output('t1w')}))`; prefer it to `when()`, which is kept for compatibility.
+- A loop whose values a preset can change: `track.foreach(tract=package.get_param('tracts'))`, as
+  an input of `package` itself.
 - Pipeline variants: `presets:` in the config are named collections of parameters, per rule class
   (also for its subclasses) or per rule name; `variants:` lists the combinations of presets to run,
   `[]` being the base variant. Nothing in the result templates; jobs that a variant does not
-  change are shared with the base variant. Different rules per variant: a `switch()` on a
+  change are shared with the base variant. Different rules per variant: a rule's `switch()` on a
   parameter that a preset sets. A variant may differ only in parameters: never look at the
   variant in `run()` or in an input function; record it with `job.presets`. A rule that compares
   the variants loops with `foreach_variant()`. See the how-to page "Compare pipeline variants".
