@@ -1163,7 +1163,8 @@ class SnakeRule:
         cls, fields = type(self).__name__, self.ParamModel.model_fields
         tables = {}  # parameter -> {variant: value}
         for preset, settings in _builder.presets.items():
-            for target in (cls, self.name):  # the rule's name over its class, within a preset
+            # within a preset: the rule's name over its class, its class over its parent classes
+            for target in _param_classes(self) + [self.name]:
                 for key, v in settings.get(target, {}).items():
                     if key not in fields:
                         raise ValueError(f"presets.{preset} sets {target}.{key}, but {cls} has no such "
@@ -2584,6 +2585,14 @@ def _pipeline_folder(workflow):
     return basedir.parent if basedir.name == 'workflow' else basedir
 
 
+def _param_classes(rule):
+    """The names under which the config's params and presets set a rule's parameters by class: its
+    own class and its parent classes that are rules of the pipeline, the most general first, so
+    that a more specific class wins. Classes of snakeplusplus itself are left out."""
+    return [c.__name__ for c in reversed(type(rule).__mro__)
+            if isinstance(c, type) and issubclass(c, SnakeRule) and c.__module__ != __name__]
+
+
 def _with_suffix(wildcards):
     """Wildcards with the field `_presets` for result folders and log names (see _presets_suffix)."""
     wildcards = _as_dict(wildcards)
@@ -2670,7 +2679,10 @@ class PipelineBuilder:
                 if name in passed:
                     raise ValueError(f"target(name={name!r}): this name is already the name of a rule or "
                                      f"target in the Snakefile; choose another")
-                obj._configure(name,self.config_params.get(obj.__class__.__name__,{}),self.variants)
+                class_params = {}  # parent classes first, so that a more specific class wins
+                for cls_name in _param_classes(obj):
+                    class_params.update(self.config_params.get(cls_name) or {})
+                obj._configure(name,class_params,self.variants)
                 passed[name] = obj
         self._check_variants(passed)
         if self.preset_mode:
@@ -2681,7 +2693,7 @@ class PipelineBuilder:
         # parameters for a class that no rule has and that the Snakefile does not know either: most
         # likely a typo, which would go unnoticed. A class that the Snakefile imports but does not
         # use in this configuration (e.g. a rule only some scenarios have) is no typo: no warning
-        classes = {type(obj).__name__ for obj in passed.values()}
+        classes = {c for obj in passed.values() for c in _param_classes(obj)}
         classes |= {o.__name__ for o in namespace.values() if isinstance(o, type) and issubclass(o, SnakeRule)}
         unknown = [c for c in self.config_params if c not in classes]
         if unknown and getattr(namespace.get('workflow'), 'is_main_process', True):
@@ -2809,7 +2821,7 @@ class PipelineBuilder:
     def _check_presets(self, rules):
         """Every rule or class a preset names must exist, and the presets of a variant must not
         set the same parameter of a rule to different values."""
-        names = {r.name for r in rules.values()} | {type(r).__name__ for r in rules.values()}
+        names = {r.name for r in rules.values()} | {c for r in rules.values() for c in _param_classes(r)}
         for preset, settings in self.presets.items():
             for target in settings:
                 if target not in names:
@@ -3225,7 +3237,8 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
         pathvars: Snakemake's `workflow.pathvars`, with at least `logs` (the folder for the log
             files) and `results` (under which each job gets its result folder).
         config_params: Parameters per rule class, e.g. from Snakemake's config:
-            `{'Denoise': {'extent': 7}}`. Parameters given to a rule's constructor take priority.
+            `{'Denoise': {'extent': 7}}`. A class's parameters also apply to its subclasses; an
+            entry for a subclass wins. Parameters given to a rule's constructor take priority.
         retry_failed: Run jobs again that failed in a previous run (that have an `.error` file).
         check_names: Report names that the rules' methods use but that are not defined, e.g. a
             missing import, when the Snakefile is loaded instead of when the job runs.
@@ -3241,6 +3254,14 @@ def configure(pathvars,config_params=None,env=None,retry_failed=True,check_names
             can be based on another, e.g. `'ss3t-fine': {'base': 'ss3t', 'Tckgen': {'cutoff': 0.05}}`:
             its base's parameters with its own on top, sharing the base's jobs where it changes
             nothing (see the how-to page "Compare pipeline variants").
+        presets: Named collections of settings, usually `config.get('presets')`:
+            `{'legacy': {'PrepRoute': {'route': 'legacy'}}, 'dn': {'dwi_denoise': {'extent': 7}}}`.
+            A preset names rules or rule classes, a class applying to its subclasses too. With
+            presets, `variants` is a list of combinations of presets to run, e.g. `[[], 'legacy',
+            ['legacy', 'dn']]`, `[]` being the base variant. A preset's setting wins over
+            everything else; within a preset, a rule's name wins over its class, and a class over
+            its parent classes. A job carries the presets that change it or a job it depends on,
+            which are the suffix of its result folder and log name, e.g. `slant(legacy)`.
         options: Settings of snakeplusplus itself, e.g. from a `snakeplusplus:` section in the
             config: `diagram` and `timeline` (both True by default) let each target write a
             diagram and a timeline of its jobs into its result folder when it finishes.

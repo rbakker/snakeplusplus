@@ -3129,6 +3129,50 @@ def test_presets(tmp_path):
             in out('presets:\n  x: {B: {width: 2}}\nvariants: [[], x]\n'))
 
 
+HIERARCHY_SNAKEFILE = """
+configfile: 'config.yaml'
+import snakeplusplus
+from snakeplusplus import target
+from steps import Step
+snakeplusplus.configure(dict(logs='logs', results='results'), config.get('params'),
+                        variants=config.get('variants'), presets=config.get('presets'))
+
+class Route(Step): pass          # the parent class of the two routes
+class AnatRoute(Route): pass
+class DwiRoute(Route): pass
+class Other(Step): pass
+
+anat = AnatRoute()
+dwi = DwiRoute()
+other = Other()
+everything = target(anat, dwi, other)
+snakeplusplus.build(locals())
+"""
+
+
+def test_settings_for_parent_classes(tmp_path):
+    shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
+    (tmp_path / 'Snakefile').write_text(HIERARCHY_SNAKEFILE)
+
+    def run(config, *args):
+        (tmp_path / 'config.yaml').write_text(config)
+        return subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args], cwd=tmp_path,
+                              capture_output=True, text=True)
+    read = lambda folder: (tmp_path / f'results/{folder}/x.txt').read_text()
+    # params: a parent class's apply to its subclasses; a subclass's own win
+    p = run('params:\n  Route: {strength: 2}\n  DwiRoute: {strength: 3}\npresets: {}\nvariants: [[]]\n')
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (read('anat'), read('dwi'), read('other')) == ('anat(2)', 'dwi(3)', 'other(1)')
+    assert 'Warning: the config has parameters for Route' not in p.stderr
+    # presets: the same order, and the rule's name over all classes
+    p = run('presets:\n  fast: {Route: {strength: 9}}\n  mixed: {Route: {strength: 8}, DwiRoute: {strength: 4}, anat: {strength: 5}}\n'
+            'variants: [fast, mixed]\n')
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (read('anat(fast)'), read('dwi(fast)'), read('other')) == ('anat(9)', 'dwi(9)', 'other(1)')
+    assert (read('anat(mixed)'), read('dwi(mixed)')) == ('anat(5)', 'dwi(4)')
+    assert not (tmp_path / 'results/other(fast)').exists()
+
+
 def test_variants_example(tmp_path):
     # the example of the page "Compare pipeline variants"
     for name in ['Snakefile', 'config.yaml']:
