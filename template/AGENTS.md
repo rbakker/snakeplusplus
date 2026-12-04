@@ -93,24 +93,26 @@ the Snakefile and in `config/config.yaml`, the entries of `config/samples.json`,
   pass two wildcards to one `foreach()`: that is an error, since it could mean all combinations
   or pairs. `a.where(subject='01')` is a single job. A list of dicts with more keys than the
   rule's wildcards needs `foreach(dicts, partial=True)`.
-- A different upstream rule per parameter or wildcard: the receiving rule's switch, e.g.
-  `slant = Slant()` then `slant.set_input(t1w=slant.switch_param('route').case('a',
-  x.get_output('t1w')).case('b', y.get_output('t1w')))`, with `.otherwise(...)` for all other
-  values if wanted; `switch_wildcard()` for a wildcard.
-- A loop whose values a preset can change: `track.foreach(tract=package.get_param('tracts'))`, as
-  an input of `package` itself.
+- A different upstream rule per parameter: a function of the receiving job's parameters, e.g.
+  `slant.set_input(t1w=lambda params: {'a': x.get_output('t1w'), 'b': y.get_output('t1w')}[params.route])`,
+  or `None` for no input. Several inputs from one choice: `set_input(fn)` where `fn(params)`
+  returns a dict of inputs; common inputs as keywords next to it. A function that takes only
+  `params` is evaluated and checked when the Snakefile is loaded, per variant; keep it pure.
+  One that takes `wildcards` is an ordinary input function, checked only when the job runs.
+- A loop whose values a preset can change: `track.foreach(tract=lambda params: params.tracts)`:
+  the parameters of the rule whose `set_input()` gets the loop.
 - Pipeline variants: `presets:` in the config are named collections of parameters, per rule class
   (also for its subclasses) or per rule name; `variants:` lists the combinations of presets to run,
   `[]` being the base variant. Nothing in the result templates; jobs that a variant does not
-  change are shared with the base variant. Different rules per variant: a rule's `switch_param()` on a
-  parameter that a preset sets. A variant may differ only in parameters: never look at the
+  change are shared with the base variant. Different rules per variant: an input given as a function of
+  `params`, on a parameter that a preset sets. A variant may differ only in parameters: never look at the
   variant in `run()` or in an input function; record it with `job.presets`. A rule that compares
   the variants loops with `foreach_variant()`. See the how-to page "Compare pipeline variants".
 - Results that another pipeline with the same rule already has: `Rule().reuse_from(folder)`,
   read-only; jobs it does not have, or has with other parameters, run here. See the how-to page
   "Use results of another pipeline".
 - An optional input can be connected to `None`, e.g. `set_input(mask=config.get('mask'))`.
-- Avoid input functions where a pattern, `switch_param()` or a checkpoint output can say the same: they
+- Avoid functions of the wildcards where a pattern, a function of `params` or a checkpoint output can say the same: they
   lose the checks when the Snakefile is loaded, and the arrows in the diagram.
 
 ## Running

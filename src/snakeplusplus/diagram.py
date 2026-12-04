@@ -19,7 +19,7 @@ from pathlib import Path
 from pydantic_core import PydanticUndefined
 
 import snakeplusplus
-from snakeplusplus import SnakeRule, TargetRule, LoopPromise, OutputPromise, SwitchPromise, _is_incomplete_checkpoint, _is_input_function, _short_type_name
+from snakeplusplus import SnakeRule, TargetRule, LoopPromise, OutputPromise, BASE_VARIANT, _ParamInput, _is_incomplete_checkpoint, _is_input_function, _short_type_name
 
 
 def load_pipeline(snakefile, config=None, configfiles=None, workdir=None):
@@ -121,12 +121,10 @@ def mermaid_graph(rules):
 
         connections = []
         for key, val in rule.inputs.items():
-            if isinstance(val, SwitchPromise):
-                # one dashed arrow per case, labelled with its value, and one for otherwise()
-                connections += [(key, case, f'if {val.name}={value!r}') for value, case in val.cases.items()
-                                if isinstance(case, OutputPromise)]
-                if val.has_default and isinstance(val.default, OutputPromise):
-                    connections.append((key, val.default, 'otherwise'))
+            if isinstance(val, _ParamInput):
+                # a connection chosen by the parameters: one arrow per connection in use, dashed and
+                # labelled with its variants if not all variants use it
+                connections += [(key, promise, label) for promise, label in _param_choices(val)]
             elif isinstance(val, OutputPromise):
                 connections.append((key, val, None))
         for key, val, case_label in connections:
@@ -171,6 +169,47 @@ def _field_rows(title, model, show_default=True):
     return rows
 
 
+def _variant_name(variant):
+    return 'base' if variant == BASE_VARIANT else str(variant)
+
+
+def _same_connection(a, b):
+    if not (isinstance(a, OutputPromise) and isinstance(b, OutputPromise)):
+        return a is b or (a is None and b is None)
+    def source(p):
+        s = p.rule_or_loop
+        return (id(s.rule), tuple(map(repr, s.levels)), tuple(s.fixed.items())) if isinstance(s, LoopPromise) else (id(s),)
+    return source(a) == source(b) and a.key == b.key and a.select == b.select
+
+
+def _grouped_choices(val):
+    """[(value, variants)] of a function of the parameters: what it gives, with the variants that
+    get it (None without presets); [] if that is only known per job."""
+    groups = []
+    for variant, value in (val.per_variant or {}).items():
+        for group in groups:
+            if _same_connection(group[0], value):
+                group[1].append(variant)
+                break
+        else:
+            groups.append((value, [variant]))
+    return groups
+
+
+def _param_choices(val):
+    """(connection, label) per connection that a function of the parameters gives in the config."""
+    groups = _grouped_choices(val)
+    choices = []
+    for value, variants in groups:
+        if not isinstance(value, OutputPromise):
+            continue
+        label = None
+        if len(groups) > 1 and None not in variants:
+            label = 'in ' + ', '.join(map(_variant_name, variants))
+        choices.append((value, label))
+    return choices
+
+
 def _connection(val):
     if isinstance(val, OutputPromise):
         src = val.rule_or_loop
@@ -180,11 +219,16 @@ def _connection(val):
         if val.parser is not None:
             text += f" → {getattr(val.parser, '__name__', 'parser')}()"
         return text
-    if isinstance(val, SwitchPromise):
-        parts = [f"{value!r} → {_connection(case) if case is not None else 'None'}" for value, case in val.cases.items()]
-        if val.has_default:
-            parts.append(f"otherwise → {_connection(val.default) if val.default is not None else 'None'}")
-        return f"switch_{val.kind}({val.name!r}): " + '; '.join(parts)
+    if isinstance(val, _ParamInput):
+        groups = _grouped_choices(val)
+        def shown(value):
+            return 'none' if value is None or not isinstance(value, (OutputPromise, str, list, tuple)) else _connection(value)
+        if not groups:
+            return f"function {val!r}, per job"
+        if len(groups) == 1:
+            return shown(groups[0][0]) + f" (from {val!r})"
+        return f"{val!r}: " + '; '.join(f"{', '.join(map(_variant_name, variants))} → {shown(value)}"
+                                       for value, variants in groups)
     if _is_input_function(val):
         return f"function {getattr(val, '__name__', '')}(wildcards)"
     return str(val)
@@ -224,8 +268,7 @@ def rules_for(builder, target):
     for rule, _ in list(jobs.values()):
         vals = []
         for val in rule.inputs.values():
-            vals += (list(val.cases.values()) + ([val.default] if val.has_default else [])
-                     if isinstance(val, SwitchPromise) else [val])
+            vals += (list((val.per_variant or {}).values()) if isinstance(val, _ParamInput) else [val])
         for val in vals:
             loop = val.rule_or_loop if isinstance(val, OutputPromise) else val
             for level in getattr(loop, 'levels', []):

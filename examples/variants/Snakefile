@@ -92,9 +92,8 @@ class Compare(SnakeRule):
 qsiprep = Qsiprep()
 t1_resample = T1Resample()
 slant = Slant()
-slant.set_input(t1w=slant.switch_param('route')
-                        .case('qsiprep', qsiprep.get_output('t1w'))
-                        .case('legacy', t1_resample.get_output('t1w')))
+slant.set_input(t1w=lambda params: {'qsiprep': qsiprep.get_output('t1w'),
+                                    'legacy': t1_resample.get_output('t1w')}[params.route])
 dwi_fod = DwiFod().set_input(labels=slant.get_output('labels'))
 tckgen = Tckgen().set_input(fod=dwi_fod.get_output('fod'))
 compare = Compare().set_input(

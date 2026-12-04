@@ -118,18 +118,18 @@ the file for a key value, the receiving job fails (or gets a `JobError`, if its 
 Split did not produce 'tracts' for hemi=X (it made: L, R; log-file: logs/sub-01_split.log)
 ```
 
-## Connections chosen per job: `switch_param()`
+## Connections chosen by a parameter
 
-A rule's `switch_param()` chooses a connection for one of its inputs per job, by its own
-parameter: a `.case()` per value, and optionally `.otherwise()` for all other values. Since it
-names the rule, the rule is created first, and connected in a second statement. E.g. a
-preprocessing route, which a [preset](../how-to/variants.md) can set per pipeline variant:
+An input can be a function of the parameters of the receiving job, `lambda params: ...`: it
+returns the connection for that job, a file name, or `None` for no input. `params` is what
+`run()` gets: the job's final parameters, from a preset, the constructor, the config or the
+default. E.g. a preprocessing route, which a [preset](../how-to/variants.md) can set per
+pipeline variant:
 
 ```python
 slant = Slant()
-slant.set_input(t1w=slant.switch_param('route')
-                    .case('qsiprep', qsiprep.get_output('t1w'))
-                    .case('legacy', t1_resample.get_output('t1w')))
+slant.set_input(t1w=lambda params: {'qsiprep': qsiprep.get_output('t1w'),
+                                    'legacy': t1_resample.get_output('t1w')}[params.route])
 ```
 
 Or an input that is only needed for an alternative method that takes long to compute:
@@ -142,60 +142,72 @@ class Fit(SnakeRule):
         extra: Path | None = None
 
 fit = Fit()
-fit.set_input(extra=fit.switch_param('use_alt').case(True, expensive.get_output('x')))
+fit.set_input(extra=lambda params: expensive.get_output('x') if params.use_alt else None)
 ```
 
-Each job depends only on the case it uses: for a job whose `use_alt` is not `True`, the
-`expensive` job is not run, and `input.extra` is `None`. A parameter's value is the job's final
-one: from a preset, the constructor, the config or the default. Changing it reruns the job, as
-any parameter change does. A case of `None`, or `.otherwise(None)`, means no input for those
-jobs; the input must then admit `None`.
+Each job depends only on the connection it gets: for a job whose `use_alt` is `False`, the
+`expensive` job is not run, and `input.extra` is `None`. Changing the parameter reruns the job,
+as any parameter change does.
 
-`switch_wildcard()` chooses by a wildcard of the rule instead, e.g. per hemisphere:
-`fod.switch_wildcard('hemi').case('L', left.get_output('mask')).case('R', right.get_output('mask'))`.
-Another rule's switch is refused: only this rule's jobs have its parameters and wildcards.
+Several inputs that depend on the same choice can come from one function that returns a dict,
+given to `set_input()` without a name; inputs that are the same for every choice can be given
+as keywords next to it:
 
-When the Snakefile is loaded, snakeplusplus checks:
+```python
+def space_inputs(params):
+    if params.route == 'qsiprep':
+        return dict(t1w=qsiprep.get_output('t1w'), seg=slant.get_output('seg'))
+    return dict(t1w=t1_resample.get_output('t1w'), seg=legacy_seg.get_output('seg'))
 
-- that the parameter or wildcard exists, and that the switch belongs to the rule it is an input of;
-- that the cases are unique, and that `.otherwise()` comes last;
-- the type of every case against the input, as for any connection;
-- for a `bool` parameter (`True`, `False`) or one of type `Literal[...]`: that every case is a
-  value it can have; and, without `.otherwise()`, that every value it can have in this
-  configuration has a case, unless the input admits `None`, which a value without a case then
-  gets. The values in this configuration are the parameter's value in each variant of the
-  config, from the presets, or else from the constructor, the config's `params:` or the
-  default; a value that every variant overrides needs no case. A wildcard's values are not
-  known in advance, so they are not checked.
-
-```
-TypeError: Slant.t1w: Slant.switch_param('route'): no case for route='legacy'. Add them, or
-annotate Slant.t1w as optional to get None for them
+space = Space().set_input(space_inputs, info=info.get_output('json'))
 ```
 
-With `.otherwise()`, every value is covered by definition: a value added later, e.g. a third
-route, then takes the `.otherwise()` connection without a word. In the diagram, each case is a
-dashed arrow, labelled with its value, and `otherwise` for the rest. Snakemake's own `branch()`
-chooses only when the job runs; given to `set_input()`, it is refused with a pointer to
-`switch_param()`.
+An input that the dict leaves out is not connected, and gets its default; an input in both the
+dict and the keywords is an error.
 
-## Loops over a parameter: `get_param()`
+### Checked when the Snakefile is loaded
 
-A rule's `get_param()` gives its parameter per job, for a loop in its own inputs whose values come
-from that parameter. Then a [preset](../how-to/variants.md) can change which jobs the loop covers,
-e.g. track only some tracts in one variant:
+A function that takes only `params` is evaluated when the Snakefile is loaded: once, or with
+[presets](../how-to/variants.md), once per variant of the config. What it returns there is
+checked as any connection: its type against the input, the wildcards, and `None` only for an
+input that admits it. So a mistake shows up at once, and says in which variant:
+
+```
+TypeError: Slant.t1w: <lambda>(params) in variant pre failed: KeyError: 'preprocessed'
+```
+
+Only the values in use are evaluated: a route that no variant takes needs no connection, and
+the rules of other branches of an `if` need not even exist. The function must depend on its
+`params` only (no files, no clock), because it is evaluated both when the Snakefile is loaded
+and per job.
+
+A function that also takes `wildcards`, `lambda params, wildcards: ...`, or only `wildcards`, is
+an [input function](../how-to/inputs-per-job.md): evaluated per job, and checked only when the
+job runs. The same holds when a parameter that the function reads is itself a function of the
+wildcards, e.g. `Fit(use_alt=lambda wildcards: wildcards.subject == '02')`; snakeplusplus then
+says so in one line when the Snakefile is loaded.
+
+In the diagram, a connection that only some variants use is a dashed arrow, labelled with those
+variants. Snakemake's own `branch()` chooses only when the job runs; given to `set_input()`, it
+is refused with a pointer to a function of `params`.
+
+## Loops over a parameter
+
+The values of a loop can also be a function of the parameters of the receiving job, so that a
+[preset](../how-to/variants.md) can change which jobs the loop covers, e.g. track only some
+tracts in one variant:
 
 ```python
 package = TractsPackage()
-tract_loop = track.foreach(tract=package.get_param('tracts'))   # the tracts in package's parameter
+tract_loop = track.foreach(tract=lambda params: params.tracts)   # the tracts in package's parameter
 package.set_input(definitions=tract_loop.get_output('definition'),
                   amplitudes=tract_loop.get_output('amplitudes'))
 ```
 
 Each job of `package` loops over its own value of `tracts`; with a preset `{TractsPackage: {tracts:
-[SLF2]}}`, that variant's package only asks for SLF2's jobs. All inputs that use `tract_loop`
-cover the same tracts. When the Snakefile is loaded, snakeplusplus checks that the parameter
-exists, that the loop is an input of that same rule, and that the parameter is a list of
+[SLF2]}}`, that variant's package only asks for SLF2's jobs. `params` are always those of the rule
+that gets the loop in its `set_input()`: the same loop given to another rule reads that rule's
+parameters. When the Snakefile is loaded, snakeplusplus checks that the function returns a list of
 wildcard values in each variant.
 
 ## What a job receives

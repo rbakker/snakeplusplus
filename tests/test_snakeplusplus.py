@@ -1956,9 +1956,9 @@ class Fit(SnakeRule):
 
 expensive = Expensive()
 fit = Fit()
-fit.set_input(extra=fit.switch_param('use_alt').case(True, expensive.get_output('x')))
+fit.set_input(extra=lambda params: expensive.get_output('x') if params.use_alt else None)
 per_job = Fit(use_alt=lambda wildcards: wildcards.subject == '02')
-per_job.set_input(extra=per_job.switch_param('use_alt').case(True, expensive.get_output('x')))
+per_job.set_input(extra=lambda params: expensive.get_output('x') if params.use_alt else None)
 everything = target(fit.foreach(subject=['01']))
 both = target(per_job.foreach(subject=['01', '02']))
 """
@@ -1994,13 +1994,15 @@ def test_unused_conditional_input_does_not_make_a_job_outdated(tmp_path):
     assert (tmp_path / '.snakemake/snakeplusplus/stamps/fit/01/job').exists()   # the dry run kept its stamp
 
 
-def test_switch_param_is_checked():
+def test_param_functions_are_checked():
     from typing import Literal
+    import snakeplusplus
     from snakeplusplus import SnakeRule, Field
 
     class Up(SnakeRule):
         class OutputModel:
             x: Path = Field('x.txt')
+            n: int = 1
 
     class Fit(SnakeRule):
         class ParamModel:
@@ -2008,40 +2010,72 @@ def test_switch_param_is_checked():
             method: Literal['fast', 'slow'] = 'fast'
         class InputModel:
             extra: Path
-
-    class FitOptional(Fit):
-        class InputModel:
-            extra: Path | None = None
+            other: Path | None = None
 
     up = Up()
-    fit = FitOptional()
-    with pytest.raises(TypeError, match=r"FitOptional.switch_param\('use_alt2'\): it has no such parameter; its parameters are: use_alt, method"):
-        fit.switch_param('use_alt2')
-    with pytest.raises(TypeError, match=r"use_alt cannot be 'maybe'; its values are: True, False"):
-        fit.set_input(extra=fit.switch_param('use_alt').case('maybe', up.get_output('x')))
-    with pytest.raises(TypeError, match=r"a second case for 'fast'"):
-        fit.switch_param('method').case('fast', up.get_output('x')).case('fast', up.get_output('x'))
-    with pytest.raises(TypeError, match=r"case\('slow', ...\) after otherwise\(\): it would never be used"):
-        fit.switch_param('method').otherwise(up.get_output('x')).case('slow', up.get_output('x'))
-    with pytest.raises(TypeError, match=r"otherwise\(\) twice"):
-        fit.switch_param('method').otherwise(up.get_output('x')).otherwise(None)
-    with pytest.raises(TypeError, match=r"Fit.extra: Fit.switch_param\('use_alt'\): otherwise\(\) is None, but Fit.extra does not admit None"):
-        f = Fit()
-        f.set_input(extra=f.switch_param('use_alt').case(True, up.get_output('x')).otherwise(None))
-    with pytest.raises(TypeError, match=r"has no cases; add them with .case\(value, connection\)"):
-        f = Fit()
-        f.set_input(extra=f.switch_param('use_alt'))
-    # a required input without a case for False, and no otherwise(): checked when the pipeline is built
-    f = Fit()
-    f.set_input(extra=f.switch_param('use_alt').case(True, up.get_output('x')))
-    f._configure('fit', {})
-    with pytest.raises(TypeError, match=r"no case for use_alt=False"):
-        f._check_param_switches()
-    # otherwise() covers it
-    f = Fit()
-    f.set_input(extra=f.switch_param('use_alt').case(True, up.get_output('x')).otherwise(up.get_output('x')))
-    f._configure('fit', {})
-    f._check_param_switches()
+    up._configure('up', {})
+
+    def checked(rule, **params):
+        rule._configure('fit', params)
+        rule._check_param_functions()
+        return rule
+
+    # fine: a connection, file names, None for an optional input
+    f = checked(Fit().set_input(extra=lambda params: up.get_output('x'),
+                                other=lambda params: up.get_output('x') if params.use_alt else None))
+    assert f.inputs['other'].per_variant == {None: None}
+    f = checked(Fit().set_input(extra=lambda params: 'data/{method}.txt'.format(method=params.method)))
+    assert f.inputs['extra'].per_variant == {None: 'data/fast.txt'}
+    # None for a required input: in the configuration where it happens
+    with pytest.raises(TypeError, match=r"Fit.extra: <lambda>\(params\) gives None, but Fit.extra does not admit None"):
+        checked(Fit().set_input(extra=lambda params: up.get_output('x') if params.use_alt else None))
+    checked(Fit().set_input(extra=lambda params: up.get_output('x') if params.use_alt else None), use_alt=True)
+    # a type mismatch, and a value that is no connection
+    with pytest.raises(TypeError, match=r"Up.n produces int, but Fit.extra expects Path"):
+        checked(Fit().set_input(extra=lambda params: up.get_output('n')))
+    with pytest.raises(TypeError, match=r"must give a connection, file name\(s\) or None for Fit.extra"):
+        checked(Fit().set_input(extra=lambda params: dict(x=1)))
+    # a misspelt parameter fails when the Snakefile is loaded
+    with pytest.raises(TypeError, match=r"Fit.extra: <lambda>\(params\) failed: AttributeError: .*use_alt2"):
+        checked(Fit().set_input(extra=lambda params: up.get_output('x') if params.use_alt2 else None))
+    # arguments: params, and optionally wildcards
+    with pytest.raises(TypeError, match=r"Fit.extra: a function of the parameters takes `params`, and optionally "
+                                        r"`wildcards`; <lambda>\(params, wc\) also takes wc"):
+        Fit().set_input(extra=lambda params, wc: None)
+    f = checked(Fit().set_input(extra=lambda wildcards, params: up.get_output('x')))
+    assert f.inputs['extra'].per_variant is None         # per job: checked when the job runs
+
+    # a dict of inputs
+    def inputs(params):
+        return dict(extra=up.get_output('x'), other=up.get_output('x')) if params.use_alt else dict(extra='a.txt')
+    f = checked(Fit().set_input(inputs))
+    assert f.inputs['extra'].per_variant == {None: 'a.txt'}
+    assert f.inputs['other'].per_variant[None] is snakeplusplus._ABSENT     # left out: its default
+    with pytest.raises(TypeError, match=r"Fit.set_input\(inputs\(params\)\) returns extra, which set_input\(\) "
+                                        r"also gets as a keyword"):
+        checked(Fit().set_input(inputs, extra='b.txt'))
+    with pytest.raises(TypeError, match=r"returns input\(s\) wrong, which Fit does not have"):
+        checked(Fit().set_input(lambda params: dict(wrong='x')))
+    with pytest.raises(TypeError, match=r"gives no input 'extra', which Fit needs"):
+        checked(Fit().set_input(lambda params: dict(other='x')))
+    with pytest.raises(TypeError, match=r"must return a dict of inputs"):
+        checked(Fit().set_input(lambda params: 'x'))
+    with pytest.raises(TypeError, match=r"a positional argument is a function that returns a dict of inputs"):
+        Fit().set_input(up.get_output('x'))
+    from snakemake.ioutils import branch
+    with pytest.raises(TypeError, match=r"this is Snakemake's branch\(\).*give a function of this rule's parameters"):
+        Fit().set_input(extra=branch(lambda wc: True, then='a.nii', otherwise='b.nii'))
+
+    # a parameter that is a function of the wildcards: checked per job, said once
+    f = Fit(use_alt=lambda wildcards: wildcards.subject == '02')
+    f.set_input(extra=lambda params: up.get_output('x') if params.use_alt else None)
+    import io, contextlib
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        f._configure('fit', {})
+        f._check_param_functions()
+    assert "Fit.extra: <lambda>(params) reads parameter use_alt, which is a function of the wildcards" in err.getvalue()
+    assert f.inputs['extra'].per_variant is None
 
 
 def test_configure_umask():
@@ -3026,7 +3060,7 @@ a = A()
 b = B().set_input(x=a.get_output('x'))
 c = C()
 d = D()
-d.set_input(x=d.switch_param('route').case('ab', b.get_output('x')).case('c', c.get_output('x')))
+d.set_input(x=lambda params: {'ab': b.get_output('x'), 'c': c.get_output('x')}[params.route])
 everything = target(d)
 snakeplusplus.build(locals())
 """
@@ -3086,7 +3120,7 @@ class Package(SnakeRule):
 
 track = Track()
 package = Package()
-tract_loop = track.foreach(tract=package.get_param('tracts'))
+tract_loop = track.foreach(tract=lambda params: params.tracts)
 package.set_input(tracks=tract_loop.get_output('x'))
 everything = target(package)
 snakeplusplus.build(locals())
@@ -3115,32 +3149,35 @@ def test_loop_over_a_parameter(tmp_path):
     # mistakes, when the Snakefile is loaded
     p, _ = run('presets:\n  bad: {Package: {tracts: SLF2}}\nvariants: [[], bad]\n', '-n')
     assert "Package.tracts" in p.stdout + p.stderr and p.returncode != 0   # not a list: refused by its type
+    p, _ = run('presets:\n  bad: {Package: {tracts: [AF, a/b]}}\nvariants: [[], bad]\n', '-n')
+    assert "Package.tracks: the loop over tract of Track in variant bad: 'a/b' is not a valid wildcard value" \
+        in p.stdout + p.stderr
+    p, _ = run('presets: {}\nvariants: [[]]\n', '-n',
+               snakefile=PARAM_LOOP_SNAKEFILE.replace("params.tracts", "params.tract"))
+    assert ("Package.tracks: the loop over tract of Track in the base variant: <lambda>(params) failed: "
+            "AttributeError") in p.stdout + p.stderr
+    # the same loop for another rule reads that rule's parameters
     other = PARAM_LOOP_SNAKEFILE.replace("package.set_input(tracks=tract_loop.get_output('x'))",
                                          "package.set_input(tracks=tract_loop.get_output('x'))\n"
-                                         "other = Package().set_input(tracks=tract_loop.get_output('x'))")
-    p, _ = run('presets: {}\nvariants: [[]]\n', '-n', snakefile=other)
-    assert ("Package.tracks: the loop over tract takes its values from Package.get_param('tracts'), a parameter "
-            "of another rule") in p.stdout + p.stderr
-    p, _ = run('presets: {}\nvariants: [[]]\n', '-n',
-               snakefile=PARAM_LOOP_SNAKEFILE.replace("get_param('tracts')", "get_param('tract')"))
-    assert "Package.get_param('tract'): it has no such parameter; its parameters are: tracts" in p.stdout + p.stderr
+                                         "other = Package(tracts=['CST']).set_input(tracks=tract_loop.get_output('x'))\n"
+                                         "also = target(other)")
+    p, _ = run('presets: {}\nvariants: [[]]\n', '--forceall', 'everything', 'also', snakefile=other)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (tmp_path / 'results/other/tracts.txt').read_text() == 'CST'
 
 
-def test_switch_as_a_method(tmp_path):
+def test_input_chosen_by_a_parameter(tmp_path):
     shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
-    snakefile = PRESETS_SNAKEFILE   # uses d.switch_param()
-    assert "d.set_input(x=d.switch_param(" in snakefile
-    (tmp_path / 'Snakefile').write_text(snakefile)
+    assert "d.set_input(x=lambda params:" in PRESETS_SNAKEFILE
+    (tmp_path / 'Snakefile').write_text(PRESETS_SNAKEFILE)
     (tmp_path / 'config.yaml').write_text('presets:\n  route_c: {D: {route: c}}\nvariants: [[], route_c]\n')
     p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1'], cwd=tmp_path, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout + p.stderr
     assert (tmp_path / 'results/d(route_c)/x.txt').read_text() == 'c(1) > d(1)'
-    # another rule's switch is refused
-    (tmp_path / 'Snakefile').write_text(snakefile.replace("d.set_input(x=d.switch_param('route')",
-                                                          "d.set_input(x=c.switch_param('strength')"))
-    p = subprocess.run([sys.executable, '-m', 'snakemake', '-n'], cwd=tmp_path, capture_output=True, text=True)
-    assert ("D.x: C.switch_param('strength'): this switch is on C's strength; an input of D can only switch on its own"
-            in p.stdout + p.stderr)
+    assert (tmp_path / 'results/d/x.txt').read_text() == 'a(1) > b(1) > d(1)'
+    # the diagram: one dashed arrow per connection, with the variants that use it
+    page = (tmp_path / 'results/everything/diagram.html').read_text()
+    assert '-.->|"x in base"|' in page and '-.->|"x in route_c"|' in page
 
 
 def test_presets(tmp_path):
@@ -3258,16 +3295,15 @@ class AnatRoute(Step):
 legacy = Legacy()
 CASES
 anat_route = AnatRoute()
-switch = anat_route.switch_param('route')
-for value, connection in cases.items():
-    switch = switch.case(value, connection)
-anat_route.set_input(x=switch)
+anat_route.set_input(x=lambda params: cases[params.route])
 everything = target(anat_route)
 snakeplusplus.build(locals())
 """
 
 
-def test_parameter_switch_needs_cases_only_for_values_in_use(tmp_path):
+def test_param_function_is_evaluated_per_variant(tmp_path):
+    # a function of the parameters is evaluated for the values in use only: a route that no
+    # variant takes needs nothing
     shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
 
     def run(cases, config):
@@ -3277,33 +3313,29 @@ def test_parameter_switch_needs_cases_only_for_values_in_use(tmp_path):
         return p.returncode, p.stdout + p.stderr
     legacy_only = "cases = {'legacy': legacy.get_output('x')}"
     both = "qsiprep = Qsiprep()\ncases = {'legacy': legacy.get_output('x'), 'qsiprep': qsiprep.get_output('x')}"
-    message = "AnatRoute.x: AnatRoute.switch_param('route'): no case for route="
-    # only legacy in use: no cases needed for qsiprep and preprocessed
+    message = "AnatRoute.x: <lambda>(params){} failed: KeyError: '{}'"
+    # only legacy in use
     code, out = run(legacy_only, 'params:\n  AnatRoute: {route: legacy}\npresets: {}\nvariants: [[]]\n')
     assert code == 0, out
-    # the default (qsiprep) in use, without a case
+    # the default (qsiprep) in use, without a connection
     code, out = run(legacy_only, 'presets: {}\nvariants: [[]]\n')
-    assert code != 0 and message + "'qsiprep'. Add them" in out
-    # a preset that gives a value without a case
+    assert code != 0 and message.format(' in the base variant', 'qsiprep') in out, out
+    # a preset that gives a value without a connection
     code, out = run(legacy_only, 'params:\n  AnatRoute: {route: legacy}\npresets:\n  pre: {AnatRoute: {route: preprocessed}}\n'
                                  'variants: [[], pre]\n')
-    assert code != 0 and message + "'preprocessed'. Add them" in out
-    # every variant sets the route: the default is never used, so it needs no case
+    assert code != 0 and message.format(' in variant pre', 'preprocessed') in out, out
+    # every variant sets the route: the default is never used
     code, out = run(legacy_only, 'presets:\n  leg: {AnatRoute: {route: legacy}}\n  strong: {AnatRoute: {strength: 5}}\n'
                                  'variants: [leg, [leg, strong]]\n')
     assert code == 0, out
     # ... but a variant that leaves it alone uses the default
     code, out = run(legacy_only, 'presets:\n  leg: {AnatRoute: {route: legacy}}\n  strong: {AnatRoute: {strength: 5}}\n'
                                  'variants: [leg, strong]\n')
-    assert code != 0 and message + "'qsiprep'. Add them" in out
-    # two routes in use, each with a case
+    assert code != 0 and message.format(' in variant strong', 'qsiprep') in out, out
+    # two routes in use, each with a connection
     code, out = run(both, 'params:\n  AnatRoute: {route: legacy}\npresets:\n  q: {AnatRoute: {route: qsiprep}}\n'
                           'variants: [[], q]\n')
     assert code == 0, out
-    # a case for a value the parameter cannot have is still an error at once
-    code, out = run("cases = {'legacy': legacy.get_output('x'), 'legcy': legacy.get_output('x')}",
-                    'params:\n  AnatRoute: {route: legacy}\npresets: {}\nvariants: [[]]\n')
-    assert code != 0 and "route cannot be 'legcy'" in out
 
 
 def test_pipeline_loaded_twice_in_one_process(tmp_path):
@@ -3391,66 +3423,6 @@ def test_foreach_partial():
         Slant().foreach(prep=['a'], partial=True)
 
 
-def test_switch_is_checked():
-    import snakeplusplus
-    from snakeplusplus import SnakeRule, Field
-    from typing import Literal
-    snakeplusplus.configure(dict(logs='logs', results='results'))
-    Prep, Fod, Plain = _variant_rules()
-
-    class Other(SnakeRule):
-        result_template = 'sub-{subject}'
-        class OutputModel:
-            t1w: Path = Field('t1w.nii')
-            n: int
-
-    class Slant(SnakeRule):
-        result_template = 'sub-{subject}/{rule}({prep})'
-        class InputModel:
-            t1w: Path
-        class ParamModel:
-            use_alt: bool = False
-            mode: Literal['fast', 'slow'] = 'fast'
-
-    class SlantOptional(Slant):
-        class InputModel:
-            t1w: Path | None = None
-
-    a, b = Prep(), Other()
-
-    def _switched(rule, name, cases):   # an input connected with the rule's own switch
-        switch = rule.switch_param(name) if name in rule.ParamModel.model_fields else rule.switch_wildcard(name)
-        for value, connection in cases.items():
-            switch = switch.case(value, connection)
-        return rule.set_input(t1w=switch)
-
-    _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('t1w')})
-    _switched(SlantOptional(), 'use_alt', {True: a.get_output('t1w')})     # False: None
-    _switched(Slant(), 'mode', {'fast': a.get_output('t1w'), 'slow': b.get_output('t1w')})
-    _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w')})   # a wildcard's values are not known
-    # a parameter switch is checked when the pipeline is built, against the values in use
-    r = _switched(Slant(), 'use_alt', {True: a.get_output('t1w')})
-    r._configure('slant', {})
-    with pytest.raises(TypeError, match=r"no case for use_alt=False"):
-        r._check_param_switches()
-    r = _switched(Slant(use_alt=True), 'use_alt', {True: a.get_output('t1w')})
-    r._configure('slant', {})
-    r._check_param_switches()   # use_alt is always True here
-    with pytest.raises(TypeError, match=r"mode cannot be 'medium'"):
-        _switched(SlantOptional(), 'mode', {'medium': a.get_output('t1w')})
-    with pytest.raises(TypeError, match=r"Slant.switch_wildcard\('hemi'\): it has no such wildcard; its wildcards are: subject, prep"):
-        _switched(Slant(), 'hemi', {'L': a.get_output('t1w')})
-    with pytest.raises(TypeError, match=r"Slant.switch_wildcard\('use_alt'\): it has no such wildcard.*; use_alt is a parameter: switch_param\('use_alt'\)"):
-        Slant().switch_wildcard('use_alt')
-    with pytest.raises(TypeError, match=r"Type mismatch: Other.n produces int, but Slant.t1w expects Path"):
-        _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w'), 'legacy': b.get_output('n')})
-    with pytest.raises(TypeError, match=r"the case 'legacy' is None, but Slant.t1w does not admit None"):
-        _switched(Slant(), 'prep', {'qsiprep': a.get_output('t1w'), 'legacy': None})
-    from snakemake.ioutils import branch
-    with pytest.raises(TypeError, match=r"this is Snakemake's branch\(\).*use this rule's switch_param\(\)"):
-        Slant().set_input(t1w=branch(lambda wc: True, then='a.nii', otherwise='b.nii'))
-
-
 SWITCH_PARAM_SNAKEFILE = """
 from pathlib import Path
 import snakeplusplus
@@ -3475,13 +3447,13 @@ class Fit(SnakeRule):
 
 expensive = Expensive()
 fit = Fit()
-fit.set_input(extra=fit.switch_param('use_alt').case(True, expensive.get_output('x')))
+fit.set_input(extra=lambda params: expensive.get_output('x') if params.use_alt else None)
 everything = target(fit)
 snakeplusplus.build(locals())
 """
 
 
-def test_switch_on_a_parameter(tmp_path):
+def test_input_function_of_a_parameter(tmp_path):
     (tmp_path / 'Snakefile').write_text(SWITCH_PARAM_SNAKEFILE)
     def run(*args):
         return subprocess.run([sys.executable, '-m', 'snakemake', '-c1', *args], cwd=tmp_path,
@@ -3492,14 +3464,26 @@ def test_switch_on_a_parameter(tmp_path):
     p = run('--config', 'params={"Fit": {"use_alt": true}}')
     assert sorted(jobs_run(p)) == ['everything', 'expensive', 'fit']
     assert (tmp_path / 'results/fit/out.txt').read_text() == 'alt'
-    # the diagram has one dashed arrow per case
+    # the diagram shows the connection of this configuration: a plain arrow
     from snakeplusplus.diagram import load_pipeline, create_diagram
     cwd = os.getcwd()
     try:
         os.chdir(tmp_path)
-        builder = load_pipeline(str(tmp_path / 'Snakefile'))
+        builder = load_pipeline(str(tmp_path / 'Snakefile'), config={'params': {'Fit': {'use_alt': True}}})
         create_diagram(builder, str(tmp_path / 'd.html'))
+        builder = load_pipeline(str(tmp_path / 'Snakefile'))
+        create_diagram(builder, str(tmp_path / 'd0.html'))
     finally:
         os.chdir(cwd)
     page = (tmp_path / 'd.html').read_text()
-    assert '-.->' in page and 'use_alt=True' in page
+    assert '-->|"x"|' in page and '-.->' not in page
+    assert '-->|"x"|' not in (tmp_path / 'd0.html').read_text()   # not connected without use_alt
+    # a dict of inputs from one function, and a function of the parameters and the wildcards
+    for line in ["fit.set_input(lambda params: dict(extra=expensive.get_output('x')) if params.use_alt else {})",
+                 "fit.set_input(extra=lambda params, wildcards: expensive.get_output('x') if params.use_alt else None)"]:
+        (tmp_path / 'Snakefile').write_text(SWITCH_PARAM_SNAKEFILE.replace(
+            "fit.set_input(extra=lambda params: expensive.get_output('x') if params.use_alt else None)", line))
+        p = run('--forceall')
+        assert p.returncode == 0 and (tmp_path / 'results/fit/out.txt').read_text() == 'plain', p.stdout + p.stderr
+        p = run('--forceall', '--config', 'params={"Fit": {"use_alt": true}}')
+        assert p.returncode == 0 and (tmp_path / 'results/fit/out.txt').read_text() == 'alt', p.stdout + p.stderr

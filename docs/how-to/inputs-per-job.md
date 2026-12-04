@@ -22,12 +22,13 @@ job: `get_output('DRT_{hemi}')`. For outputs with several files, the keys are fi
 wildcards of the receiving rule. Both are checked when the Snakefile is loaded; see
 [Choosing an output per job](../concepts/connecting.md#choosing-an-output-per-job).
 
-## A different rule per wildcard or parameter
+## A different rule per parameter
 
-`slant.switch_param('route').case('qsiprep', qsiprep.get_output('t1w')).case('legacy', legacy.get_output('t1w'))`
-takes the input from another rule depending on the job's wildcard or parameter, and
-`fit.switch_param('use_alt').case(True, expensive.get_output('x'))` connects an input only for jobs with
-`use_alt=True`; see [Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch_param).
+`t1w=lambda params: {'qsiprep': qsiprep.get_output('t1w'), 'legacy': legacy.get_output('t1w')}[params.route]`
+takes the input from another rule depending on the job's parameter, and
+`extra=lambda params: expensive.get_output('x') if params.use_alt else None` connects an input only
+for jobs with `use_alt=True`. A function that takes only `params` is checked when the Snakefile is
+loaded, per variant; see [Connections chosen by a parameter](../concepts/connecting.md#connections-chosen-by-a-parameter).
 
 ## Files that a checkpoint found
 
@@ -38,8 +39,9 @@ with the wildcard `subject` gets its own file. See
 
 ## Anything else: an input function
 
-An input can be a function of the wildcards that returns a file name, or a connection to another
-rule. A common case is a hand-corrected file that replaces a computed one, when it exists:
+An input can be a function of the wildcards, `lambda wildcards: ...`, that returns a file name,
+or a connection to another rule; with `lambda params, wildcards: ...` it also gets the job's
+parameters. A common case is a hand-corrected file that replaces a computed one, when it exists:
 
 ```python
 --8<-- "examples/howto/Snakefile:manual"
@@ -55,4 +57,4 @@ What you give up with a function:
 - **the diagram** shows no arrow for it, since the connection is only known per job; the rule's
   card lists the function.
 
-So use a function only when a pattern or `switch_param()` cannot express the choice.
+So use a function of the wildcards only when a pattern or a function of `params` cannot express the choice.

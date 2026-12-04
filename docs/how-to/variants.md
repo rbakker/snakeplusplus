@@ -51,10 +51,10 @@ carries are in the order of the config, joined with `+`, e.g. `tckgen(ss3t+legac
 
 A target runs all variants of the config: `target(compare)` is enough.
 
-## Different rules: a switch on a parameter
+## Different rules: an input chosen by a parameter
 
-Where variants differ in rules, e.g. two preprocessing pipelines, a parameter chooses between
-them with the rule's `switch_param()`, and a preset sets that parameter:
+Where variants differ in rules, e.g. two preprocessing pipelines, an input is a function of the
+receiving job's parameters, and a preset sets the parameter:
 
 ```python
 --8<-- "examples/variants/Snakefile:connections"
@@ -62,18 +62,18 @@ them with the rule's `switch_param()`, and a preset sets that parameter:
 
 `Slant`'s parameter `route` is `'qsiprep'` by default, and `'legacy'` in preset `legacy`. A job
 of `slant(legacy)` takes its input from `t1_resample`; Snakemake only runs the rule that a job
-uses. The switch needs a case for each value that the parameter can have in this configuration,
-so a pipeline that only creates the rules of the routes it uses only needs their cases; see
-[Connections chosen per job](../concepts/connecting.md#connections-chosen-per-job-switch_param).
+uses. The function is evaluated when the Snakefile is loaded, once per variant, so only the
+routes in use need a connection, and a mistake is reported with its variant; see
+[Connections chosen by a parameter](../concepts/connecting.md#connections-chosen-by-a-parameter).
 
 ## A variant with fewer jobs
 
-A preset can also change which jobs a loop covers, if the loop takes its values from a parameter
-of the rule that receives it, with `get_param()`; e.g. a variant that tracks only one tract:
+A preset can also change which jobs a loop covers, if the loop takes its values from a function
+of the parameters of the rule that receives it; e.g. a variant that tracks only one tract:
 
 ```python
 package = TractsPackage()
-tract_loop = track.foreach(tract=package.get_param('tracts'))
+tract_loop = track.foreach(tract=lambda params: params.tracts)
 package.set_input(amplitudes=tract_loop.get_output('amplitudes'))
 ```
 
@@ -84,7 +84,7 @@ presets:
 
 The `finsler` variant's package asks only for SLF2's jobs, so only those run with the Finsler
 route; the other variants keep the full list. See [Loops over a
-parameter](../concepts/connecting.md#loops-over-a-parameter-get_param).
+parameter](../concepts/connecting.md#loops-over-a-parameter).
 
 ## Comparing the variants
 
@@ -114,7 +114,8 @@ sharing jobs correct: a job is shared when no preset changes it or a job it depe
 
 - `run()` and the code it calls must not look at the variant itself, only at the parameters;
 - input functions, and parameters given as functions of the wildcards, must not look at it at
-  all: a different input per variant is a `switch_param()` on a parameter.
+  all: a different input per variant is a function of `params`, and a parameter that a preset
+  sets.
 
 snakeplusplus cannot check this. To record which presets a result was made with, e.g. in a
 package of results, use `job.presets` in `run()`: the presets that the job carries, with their
@@ -129,7 +130,8 @@ settings as in the config, or `{}` for the base variant.
 | a value that the parameter cannot have | `presets.legacy: Slant.route='legcy' is not valid: …` |
 | a variant with a preset that does not exist | `configure(): variant 'legasy': legasy is not a preset; the presets are: ss3t, legacy` |
 | two presets of a variant that set the same parameter differently | `variant ss3t+fine: the presets ss3t, fine set tckgen.cutoff to different values (ss3t: 0.06, fine: 0.04)` |
-| a value of a switched parameter without a case (and no `.otherwise()`) | `Slant.t1w: Slant.switch_param('route'): no case for route='preprocessed'. Add them, …` |
+| a function of `params` that fails for a variant's parameters | `Slant.t1w: <lambda>(params) in variant pre failed: KeyError: 'preprocessed'` |
+| a function of `params` that gives None for a required input | `Slant.t1w: <lambda>(params) in variant pre gives None, but Slant.t1w does not admit None; …` |
 
 ## Reruns
 
