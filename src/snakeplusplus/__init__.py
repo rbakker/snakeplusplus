@@ -917,7 +917,18 @@ class SnakeRule:
     def _possible_values(self, name):
         """The values a parameter can have in this pipeline's jobs, after the config's params and
         presets (or variants) are applied, or None if that cannot be known (a parameter given as a
-        function of the wildcards)."""
+        function of the wildcards). With presets: the value in each variant of the config, so that
+        a value that every variant overrides does not count."""
+        v = self._snake_params.get(name)
+        builder = _builder
+        if callable(v) and getattr(v, '__name__', '') == 'presets' and builder is not None and builder.variant_values:
+            try:
+                found = [v(_Wildcards({PRESETS: variant})) for variant in builder.variant_values]
+            except Exception:
+                return None  # the base value is a function of other wildcards
+            adapter = TypeAdapter(self.ParamModel.model_fields[name].annotation)
+            return list(dict.fromkeys(adapter.validate_python(x) for x in found))
+
         def values(v):
             if not callable(v):
                 return [v]

@@ -3221,6 +3221,14 @@ def test_parameter_switch_needs_cases_only_for_values_in_use(tmp_path):
     code, out = run(legacy_only, 'params:\n  AnatRoute: {route: legacy}\npresets:\n  pre: {AnatRoute: {route: preprocessed}}\n'
                                  'variants: [[], pre]\n')
     assert code != 0 and message + "'preprocessed'. Add them" in out
+    # every variant sets the route: the default is never used, so it needs no case
+    code, out = run(legacy_only, 'presets:\n  leg: {AnatRoute: {route: legacy}}\n  strong: {AnatRoute: {strength: 5}}\n'
+                                 'variants: [leg, [leg, strong]]\n')
+    assert code == 0, out
+    # ... but a variant that leaves it alone uses the default
+    code, out = run(legacy_only, 'presets:\n  leg: {AnatRoute: {route: legacy}}\n  strong: {AnatRoute: {strength: 5}}\n'
+                                 'variants: [leg, strong]\n')
+    assert code != 0 and message + "'qsiprep'. Add them" in out
     # two routes in use, each with a case
     code, out = run(both, 'params:\n  AnatRoute: {route: legacy}\npresets:\n  q: {AnatRoute: {route: qsiprep}}\n'
                           'variants: [[], q]\n')

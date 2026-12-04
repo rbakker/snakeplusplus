@@ -153,8 +153,9 @@ When the Snakefile is loaded, snakeplusplus checks:
 - that every value that can occur has a case, unless the input admits `None`, which a value
   without a case then gets. The values are known for a `bool` parameter (`True`, `False`), a
   parameter of type `Literal[...]`, and a dimension with [variants](../how-to/variants.md). For a
-  parameter, only the values that this configuration can give it need a case: its value from the
-  constructor, the config's `params:` or the default, and the values that presets set. A case
+  parameter, only the values that this configuration can give it need a case: its value in each
+  variant of the config, from the presets, or else from the constructor, the config's `params:`
+  or the default. A value that every variant overrides needs no case. A case
   for a value the parameter cannot have at all is always an error:
 
 ```
