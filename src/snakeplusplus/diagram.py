@@ -31,6 +31,12 @@ def load_pipeline(snakefile, config=None, configfiles=None, workdir=None):
         config=config or {},
         configfiles=[Path(f).absolute() for f in (configfiles or [])],
     )
+    # Snakemake runs every Snakefile of a process in the namespace of snakemake.workflow, so the
+    # rules of a pipeline loaded before are still there: remove them, or build() would take them
+    import snakemake.workflow
+    namespace = vars(snakemake.workflow)
+    for name in [n for n, v in namespace.items() if isinstance(v, SnakeRule)]:
+        del namespace[name]
     with SnakemakeApi(OutputSettings()) as api:
         workflow_api = api.workflow(
             resource_settings=ResourceSettings(),

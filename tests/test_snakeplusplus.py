@@ -3554,6 +3554,10 @@ def test_input_function_of_a_parameter(tmp_path):
         create_diagram(builder, str(tmp_path / 'd.html'))
         builder = load_pipeline(str(tmp_path / 'Snakefile'))
         create_diagram(builder, str(tmp_path / 'd0.html'))
+        # another pipeline loaded before in the same process leaves no rules behind
+        (tmp_path / 'other.smk').write_text(SWITCH_PARAM_SNAKEFILE.replace('expensive', 'costly'))
+        load_pipeline(str(tmp_path / 'other.smk'))
+        assert 'costly' not in load_pipeline(str(tmp_path / 'Snakefile')).rules
     finally:
         os.chdir(cwd)
     page = (tmp_path / 'd.html').read_text()
