@@ -3536,10 +3536,12 @@ def build(namespace,verbose=False):
         namespace: The Snakefile's `locals()`.
         verbose: Print the target and the Snakemake rules that are created.
     """
-    if 'inject_rule' not in namespace:
-        workflow = namespace.get('workflow')
-        if workflow is None:
-            raise RuntimeError("build() must be called from a Snakefile, as snakeplusplus.build(locals())")
+    workflow = namespace.get('workflow')
+    if workflow is None and 'inject_rule' not in namespace:
+        raise RuntimeError("build() must be called from a Snakefile, as snakeplusplus.build(locals())")
+    # Include it per workflow: Snakemake runs all Snakefiles of a process in one namespace, so
+    # inject_rule() can be left there by an earlier workflow, which this one has no line map for
+    if workflow is not None and SNAKEFILE not in (getattr(workflow, 'linemaps', None) or {}):
         workflow.include(SNAKEFILE)  # defines inject_rule() and checkpoint_magic() in the namespace
     inject_rule = namespace['inject_rule']
     checkpoint_magic = namespace['checkpoint_magic']

@@ -3239,6 +3239,19 @@ def test_parameter_switch_needs_cases_only_for_values_in_use(tmp_path):
     assert code != 0 and "route cannot be 'legcy'" in out
 
 
+def test_pipeline_loaded_twice_in_one_process(tmp_path):
+    # Snakemake runs all Snakefiles of a process in one namespace: a second workflow must still
+    # include snakeplusplus.smk itself (it failed with a KeyError in Snakemake's line maps)
+    for f in ('steps.py', 'case2.smk', 'case2.yaml'):
+        shutil.copy(BY_EXAMPLE / f, tmp_path / f)
+    code = ("from snakeplusplus.diagram import load_pipeline\n"
+            "for i in range(3):\n"
+            "    load_pipeline('case2.smk')\n"
+            "print('loaded 3 times')\n")
+    p = subprocess.run([sys.executable, '-c', code], cwd=tmp_path, capture_output=True, text=True)
+    assert p.returncode == 0 and 'loaded 3 times' in p.stdout, p.stdout + p.stderr
+
+
 def test_variants_example(tmp_path):
     # the example of the page "Compare pipeline variants"
     for name in ['Snakefile', 'config.yaml']:
