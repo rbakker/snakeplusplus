@@ -3080,6 +3080,35 @@ snakeplusplus.build(locals())
 """
 
 
+def test_comparing_variants(tmp_path):
+    shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
+    snakefile = PRESETS_SNAKEFILE.replace("everything = target(d)", """
+from snakeplusplus import SnakeRule, JobLoop
+class Table(SnakeRule):
+    class InputModel:
+        xs: JobLoop[Path]
+    class OutputModel:
+        table: Path = Field('table.txt')
+    def run(self, job, input, output, params, wildcards):
+        output.table.write_text('\\n'.join(f'{k["presets"]}: {x.read_text()}' for k, x in input.xs.items()))
+
+table = Table().set_input(xs=d.foreach_variant().get_output('x'))
+everything = target(table)
+""")
+    (tmp_path / 'Snakefile').write_text(snakefile)
+    (tmp_path / 'config.yaml').write_text('presets:\n  strong_b: {B: {strength: 5}}\n  route_c: {D: {route: c}}\n'
+                                          'variants: [[], strong_b, [strong_b, route_c]]\n')
+    p = subprocess.run([sys.executable, '-m', 'snakemake', '-c1'], cwd=tmp_path, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert jobs_run(p).count('table') == 1   # the same job for all variants
+    assert (tmp_path / 'results/table/table.txt').read_text().splitlines() == [
+        '_: a(1) > b(1) > d(1)', 'strong_b: a(1) > b(5) > d(1)', 'strong_b,route_c: c(1) > d(1)']
+    # the base variant without its internal value, in the log and in name patterns
+    assert (tmp_path / 'logs/d.log').read_text().startswith('"d(D)" started at')
+    assert (tmp_path / 'logs/d(strong_b).log').read_text().startswith('"d(D)<presets=strong_b>" started at')
+    assert 'logs/d[(presets)].log' in (tmp_path / 'results/everything/diagram.html').read_text()
+
+
 def test_presets(tmp_path):
     shutil.copy(BY_EXAMPLE / 'steps.py', tmp_path / 'steps.py')
     (tmp_path / 'Snakefile').write_text(PRESETS_SNAKEFILE)

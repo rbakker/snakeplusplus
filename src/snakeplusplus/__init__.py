@@ -1086,6 +1086,17 @@ class SnakeRule:
         return OutputPromise(self, key, parser)
 
 
+    def foreach_variant(self):
+        """A loop over all variants of the config, for a rule that compares them, e.g.
+        `Table().set_input(fods=fod.foreach(subject=SUBJECTS).foreach_variant())`. In a key, `presets`
+        is the presets of the variant joined with ',', or '_' for the base variant. The comparing
+        rule's own job is the same for all variants: the loop chooses its variants itself."""
+        builder = _get_builder()
+        if not builder.preset_mode:
+            raise ValueError("foreach_variant(): the config has no presets; see configure(presets=..., variants=...)")
+        return self.foreach(**{PRESETS: list(builder.variant_values)})
+
+
     def foreach(self, *args, partial=False, **kwargs):
         """A loop over jobs of this rule, to connect all their outputs at once. Each call adds one
         loop level, in one of these forms:
@@ -1150,15 +1161,16 @@ class SnakeRule:
 
 
     def log_path(self, wildcards=None):
-        """The `.log` name of the log file of a job, or its pattern if no wildcards are given."""
+        """The `.log` name of the log file of a job, or its pattern if no wildcards are given (with
+        `[(presets)]` where the presets a job carries go, if the config has presets)."""
         fmt = self._log_template()
-        return fmt if wildcards is None else partial_formatter.format(fmt, **_with_suffix(wildcards))
+        return _shown(fmt) if wildcards is None else partial_formatter.format(fmt, **_with_suffix(wildcards))
 
 
     def result_path(self, wildcards=None):
-        """The result folder of a job, or its pattern if no wildcards are given."""
+        """The result folder of a job, or its pattern if no wildcards are given (see log_path)."""
         fmt = self._result_template()
-        return fmt if wildcards is None else fmt.format(**_with_suffix(wildcards))
+        return _shown(fmt) if wildcards is None else fmt.format(**_with_suffix(wildcards))
 
 
     @classmethod
@@ -2272,6 +2284,17 @@ class LoopPromise:
         return not self.levels
 
 
+    def foreach_variant(self):
+        """A loop over all variants of the config, for a rule that compares them, e.g.
+        `Table().set_input(fods=fod.foreach(subject=SUBJECTS).foreach_variant())`. In a key, `presets`
+        is the presets of the variant joined with ',', or '_' for the base variant. The comparing
+        rule's own job is the same for all variants: the loop chooses its variants itself."""
+        builder = _get_builder()
+        if not builder.preset_mode:
+            raise ValueError("foreach_variant(): the config has no presets; see configure(presets=..., variants=...)")
+        return self.foreach(**{PRESETS: list(builder.variant_values)})
+
+
     def foreach(self, *args, partial=False, **kwargs):
         """Add a nested loop level; see SnakeRule.foreach()."""
         return LoopPromise(self.rule, self.levels + [_loop_level(self.rule, args, kwargs, partial)], self.fixed)
@@ -2605,8 +2628,9 @@ def _job_description(rule, wildcards):
     if isinstance(rule, TargetRule):
         return rule.name
     descr = f"{rule.name}({type(rule).__name__})"
-    if len(wildcards):
-        descr += '<' + ','.join(f"{k}={v}" for k, v in _as_dict(wildcards).items()) + '>'
+    shown = {k: v for k, v in _as_dict(wildcards).items() if not (k == PRESETS and str(v) == BASE_VARIANT)}
+    if shown:  # without the presets of the base variant, which has none
+        descr += '<' + ','.join(f"{k}={v}" for k, v in shown.items()) + '>'
     return descr
 
 
@@ -2646,6 +2670,11 @@ def _param_classes(rule):
 def _no_case_message(where, name, missing, cls, key):
     return (f"{where}: no case for {name}={', '.join(map(repr, missing))}. Add them, or annotate "
             f"{cls}.{key} as optional to get None for them")
+
+
+def _shown(pattern):
+    """A name pattern as people read it: the suffix of the presets as `[(presets)]`, optional."""
+    return pattern.replace('{_presets}', f'[({PRESETS})]')
 
 
 def _with_suffix(wildcards):
@@ -2936,6 +2965,8 @@ class PipelineBuilder:
                     continue
                 source = val.rule_or_loop
                 if isinstance(source, LoopPromise):
+                    if PRESETS in (source._known_wildcards() or set()):
+                        continue  # a loop over variants: its jobs have their own presets
                     upstream = [(source.rule, wc) for wc in source.members(own)]
                 else:
                     upstream = [(source, own)]
